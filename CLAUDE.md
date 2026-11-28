@@ -441,11 +441,10 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 - `src/components/ErrorBoundary.tsx`: Global error handling
 
 **Learning Feature:**
-- `src/components/learn/LearnPage.tsx`: Main learning page. No header bar — bottom nav handles navigation. Level-detail view has an inline "← All levels" back button. Hero is left-aligned; XP shown in a `GemShape` (M3 rounded heptagon). **Browse all signs is no longer in the hero** — navigate to `/learn?browse=1` instead (home page "Browse library" card does this). Handles `?browse=1` on mount to open `SignBrowser` directly. Session complete screen shows a blue header + floating score card + two-column sign list/actions layout (stacks to single column below 720px). It appears after the last answer's 2 s feedback (`showSummary`, set by the auto-advance timer), not as soon as the answer is given; leaving a session clears that timer (`LearnPageSession.test.tsx`). The session header shows XP earned this session (`sessionScore`). The pre-session "Exercise mix" lists the types a level session can contain, without counts. **Camera practice is never enabled**: no caller passes `cameraPractice: true` to `startLevelSession`, so `CameraPracticeExercise` is currently unreachable
+- `src/components/learn/LearnPage.tsx`: Main learning page. No header bar — bottom nav handles navigation. Level-detail view has an inline "← All levels" back button. Hero is left-aligned; XP shown in a `GemShape` (M3 rounded heptagon). **Browse all signs is no longer in the hero** — navigate to `/learn?browse=1` instead (home page "Browse library" card does this). Handles `?browse=1` on mount to open `SignBrowser` directly. Session complete screen shows a blue header + floating score card + two-column sign list/actions layout (stacks to single column below 720px). It appears after the last answer's 2 s feedback (`showSummary`, set by the auto-advance timer), not as soon as the answer is given; leaving a session clears that timer (`LearnPageSession.test.tsx`). The session header shows XP earned this session (`sessionScore`). The pre-session "Exercise mix" lists the types a level session can contain, without counts. Exercises are sign-to-word, word-to-sign and recall only: camera practice was removed in November 2026 (it was never reachable, and the classifier's accuracy is unverified); add it back once a retrained classifier has signer-independent scores
 - `src/components/learn/LevelCard.tsx`: Level card component with FlowerShape badge, status indicators (Complete/Continue/Locked)
 - `src/components/learn/LevelSelector.tsx`: Level selection grid with a current-level hero card above the grid. Accepts `hasResumeSession` and `onResume` props — when a saved incomplete session exists for the current level, shows **"Resume session"** (primary) + **"New session"** (ghost) buttons; otherwise shows **"Preview session"** alone.
-- `src/components/learn/CameraPracticeExercise.tsx`: Camera practice integration
-- `src/contexts/LearnContext.tsx`: Exercise generation — sign-to-word and word-to-sign are mixed from the first session (50/50 random); recall only appears when mastery ≥ 70% and timesStudied ≥ 3. Exposes `startPracticeSession(signWords: string[])` which filters a caller-supplied word list to signs available in the animation library, deduplicates, and starts a mixed SM-2-aware session — used by the "Practice these signs" flow from the dictionary. Also exposes `resumeSession()` which loads a persisted incomplete session from localStorage and resumes at the first **unanswered** exercise at or after the saved `currentIndex`. `state.activeSessionLevelId` is non-null when an incomplete saved session exists for that level (drives the "Resume session" button). `state.isPersistedSession` is true only for a level session (started or resumed): practice and ad-hoc sessions never write, update or clear `ACTIVE_SESSION`, because it may hold a paused level session, and ending one keeps "Resume session" offered (`practiceKeepsSavedSession.test.tsx`). `answerExercise()` is idempotent per exercise id (a synchronous `answeredIdsRef` guard runs before any storage write, so two calls in one tick can't double-award) and returns the XP actually awarded (`null` if already answered); one `ANSWER_EXERCISE` action appends to `state.results`, adds to `sessionScore`, and takes lifetime XP from `storage.addXP()` (never adds it again). The streak bonus needs the *previous* answer to be correct. Results are saved to localStorage immediately on answer; the level-unlock check runs in an effect on `state.results`. `loadSign` is a stable wrapper around the loader's bounded, deduplicated cache (no second copy in state). Camera-practice sessions only target signs the classifier can detect (`isCameraRecognizable`, no "ten"); `CameraPracticeExercise` is lazy-loaded; it reads `onComplete` through a ref (LearnPage passes a new arrow each render) and ignores results for a superseded frame or after the first match, so it classifies each frame once and completes once.
+- `src/contexts/LearnContext.tsx`: Exercise generation — sign-to-word and word-to-sign are mixed from the first session (50/50 random); recall only appears when mastery ≥ 70% and timesStudied ≥ 3. Exposes `startPracticeSession(signWords: string[])` which filters a caller-supplied word list to signs available in the animation library, deduplicates, and starts a mixed SM-2-aware session — used by the "Practice these signs" flow from the dictionary. Also exposes `resumeSession()` which loads a persisted incomplete session from localStorage and resumes at the first **unanswered** exercise at or after the saved `currentIndex`. `state.activeSessionLevelId` is non-null when an incomplete saved session exists for that level (drives the "Resume session" button). `state.isPersistedSession` is true only for a level session (started or resumed): practice and ad-hoc sessions never write, update or clear `ACTIVE_SESSION`, because it may hold a paused level session, and ending one keeps "Resume session" offered (`practiceKeepsSavedSession.test.tsx`). `answerExercise()` is idempotent per exercise id (a synchronous `answeredIdsRef` guard runs before any storage write, so two calls in one tick can't double-award) and returns the XP actually awarded (`null` if already answered); one `ANSWER_EXERCISE` action appends to `state.results`, adds to `sessionScore`, and takes lifetime XP from `storage.addXP()` (never adds it again). The streak bonus needs the *previous* answer to be correct. Results are saved to localStorage immediately on answer; the level-unlock check runs in an effect on `state.results`. `loadSign` is a stable wrapper around the loader's bounded, deduplicated cache (no second copy in state).
 - `src/constants/levels.ts`: Level definitions
 
 **Camera Feature:**
@@ -461,7 +460,7 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 - `src/hooks/useHandDetection.ts`: MediaPipe Hands integration — module-level singleton (`_singleton.landmarker`); `getOrLoadHandLandmarker()` coalesces concurrent mounts onto one load promise, resets on failure for retryability; no `close()` on unmount so the landmarker persists for the session. **`MEDIAPIPE_VERSION` constant must match the installed `@mediapipe/tasks-vision` package version** (currently `0.10.32`) — mismatch causes silent WASM init failure in production
 - `src/hooks/useASLClassifier.ts`: TensorFlow.js inference (the input and logits live inside `tf.tidy`, the probabilities are freed in `finally`, and a model whose scaler or labels failed to load is disposed: `useASLClassifier.test.tsx` counts tensors) — module-level singleton (`_singleton.model/scaler/labels`); same coalescing pattern as useHandDetection; `predict()` is async (uses `await probabilities.data()` instead of `dataSync()` to avoid blocking the main thread); no `dispose()` on unmount
 - `src/hooks/useSoundEffects.ts`: Web Audio API sounds. The `play*` callbacks are `useCallback`-stable: `SpellingMode`'s classify effect once listed an inline one and re-ran recognition on the **same** frame every render during a hold, filling the smoothing buffer with copies (`SpellingMode.test.tsx` counts calls per frame). `SpellingMode` reads the sound through a ref, so the effect runs once per new landmarks only
-- Camera auto-start effects (`SpellingMode`, `PhraseMode`, `CameraPracticeExercise`) are keyed on the hand/model/landmark errors, **never** on `cameraError`: "Try Again" calls `startCamera`, which clears that error, and an effect keyed on it would open a second `getUserMedia` request
+- Camera auto-start effects (`SpellingMode`, `PhraseMode`) are keyed on the hand/model/landmark errors, **never** on `cameraError`: "Try Again" calls `startCamera`, which clears that error, and an effect keyed on it would open a second `getUserMedia` request
 - `src/utils/predictionBuffer.ts`: Rolling window smoothing. `getStable()` returns the agreed label **with the mean confidence of the frames that agree on it**; gate holds on that, never on the latest frame's confidence (it may belong to another label). Hold/match durations are measured with timestamps, not by counting frames
 - `src/utils/handLandmarks.ts`: Landmark normalization; `coverPoint()` maps a landmark onto the `object-fit: cover` video box for the overlay
 - `CameraView` overlay: the canvas size comes from a `ResizeObserver` and is reassigned only when it changes (reading layout and setting `canvas.width` every frame reflowed and reallocated); lines and dots are each drawn as one path, so the glow is one blur pass. `useHandDetection.processFrame` skips frames before the video has data, and never keeps a previous frame's overlay points; the WebGL probe releases its context. `useHolisticLandmarks` closes the landmarkers that loaded when another failed
@@ -476,7 +475,7 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 **Testing:**
 - `vitest.config` embedded in `vite.config.ts` (test block)
 - `src/test/setup.ts`: Test setup file
-- Frontend tests live in `__tests__/` folders next to the code (`src/utils`, `src/hooks`, `src/components`, `src/contexts`); 199 tests in 31 files as of November 2026. Notable ones: `storage.test.ts` (SM-2 and repair of damaged saved progress), `predictionBuffer.test.ts`, `handLandmarks.test.ts`, `swModelBundle.test.ts`, `swPhraseModel.test.ts` and `swNavigation.test.ts` (the service worker's source run against fake caches), `signPhrase.test.ts` and `signPhraseContract.test.ts` (phrase-model parity; these run the real ONNX models), `useSignPhraseModel.contract.test.tsx`
+- Frontend tests live in `__tests__/` folders next to the code (`src/utils`, `src/hooks`, `src/components`, `src/contexts`); 198 tests in 30 files as of November 2026. Notable ones: `storage.test.ts` (SM-2 and repair of damaged saved progress), `predictionBuffer.test.ts`, `handLandmarks.test.ts`, `swModelBundle.test.ts`, `swPhraseModel.test.ts` and `swNavigation.test.ts` (the service worker's source run against fake caches), `signPhrase.test.ts` and `signPhraseContract.test.ts` (phrase-model parity; these run the real ONNX models), `useSignPhraseModel.contract.test.tsx`
 - Run: `npm test` (single run) or `npm run test:watch` (watch mode)
 - Backend: `pytest` (156 tests; install with `uv sync`, or `pip install -r requirements-dev.txt`). `tests/test_security.py` covers static path confinement, client-IP extraction, admin lockout, IP hashing, and `/translate` with a fake pipeline. `tests/test_pipeline.py` runs the real pipeline against a fake Gemini client (verification provenance, KB grounding, numeric fingerspelling)
 - CI type check uses `tsc -b` — `tsconfig.json` is a solution file, so plain `tsc --noEmit` checks nothing
@@ -746,7 +745,7 @@ public/models/asl-classifier/
 **Model Specifications:**
 - Input: 63 features (21 landmarks × 3 coordinates)
 - Output: 36 classes (digits 0-9 + letters A-Z)
-- Test Accuracy: 95.5%
+- Test accuracy: not yet measured without leakage (the old 95.5% came from a split that leaked test data); to be replaced by a retrained model with signer-independent scores
 - Format: TensorFlow.js LayersModel (converted from PyTorch)
 
 ### Camera Components
@@ -865,25 +864,6 @@ const state: CameraState = (() => {
 - 4-step onboarding for first-time users
 - Tracks completion in localStorage (`asl_camera_tutorial_seen`)
 - Steps: Show Hand → Sign Letters → Hold to Spell → Copy & Speak
-
-### Camera Practice in Learn Module
-
-The camera recognition integrates with Levels 1 (Alphabet) and 2 (Numbers):
-
-**File:** `src/components/learn/CameraPracticeExercise.tsx`
-
-```typescript
-// Shows target sign, user must perform it on camera
-interface CameraPracticeExerciseProps {
-  targetSign: string;  // e.g., "a" or "one"
-  onComplete: () => void;
-}
-
-// Maps classifier output to level 2 word labels
-const NUMBER_LABEL_MAP: Record<string, string> = {
-  '1': 'one', '2': 'two', // ... etc
-};
-```
 
 ### Phrase Mode (experimental continuous signing)
 

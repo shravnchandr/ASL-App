@@ -24,13 +24,13 @@ export interface ActiveSessionData {
     results?: ExerciseResult[];
 }
 
-const EXERCISE_TYPES: ReadonlySet<string> = new Set(['sign-to-word', 'word-to-sign', 'recall', 'camera-practice']);
+const EXERCISE_TYPES: ReadonlySet<string> = new Set(['sign-to-word', 'word-to-sign', 'recall']);
 const SIGN_KEY = /^[a-z0-9_]+$/i;
 
 function isValidExercise(e: Exercise): boolean {
     if (!e || typeof e.id !== 'string' || typeof e.sign !== 'string' || !SIGN_KEY.test(e.sign)) return false;
     if (!EXERCISE_TYPES.has(e.type) || typeof e.correctAnswer !== 'string') return false;
-    if (e.options === undefined) return e.type === 'recall' || e.type === 'camera-practice';
+    if (e.options === undefined) return e.type === 'recall';
     return Array.isArray(e.options)
         && e.options.every(o => typeof o === 'string' && SIGN_KEY.test(o))
         && e.options.includes(e.correctAnswer);

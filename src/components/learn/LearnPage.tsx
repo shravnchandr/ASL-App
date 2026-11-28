@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { LearnProvider, useLearn } from '../../contexts/LearnContext';
 import { ExerciseCard } from './ExerciseCard';
@@ -15,10 +15,6 @@ import { storage } from '../../utils/storage';
 import type { SignData } from '../../types';
 import './LearnPage.css';
 
-// Camera practice pulls in TensorFlow.js + MediaPipe; load it only when needed
-const CameraPracticeExercise = lazy(() =>
-    import('./CameraPracticeExercise').then(m => ({ default: m.CameraPracticeExercise }))
-);
 
 const LearnPageContent: React.FC = () => {
     const {
@@ -430,19 +426,6 @@ const LearnPageContent: React.FC = () => {
                                 onAnswer={handleAnswer}
                                 disabled={feedback !== null}
                             />
-                        )}
-
-                        {currentExercise.type === 'camera-practice' && (
-                            <Suspense fallback={<div className="learn-page__loading">Loading camera…</div>}>
-                                <CameraPracticeExercise
-                                    key={`${currentExercise.correctAnswer}-${state.currentIndex}`}
-                                    targetSign={currentExercise.correctAnswer}
-                                    levelId={state.currentLevel}
-                                    onComplete={(isCorrect) => handleAnswer(currentExercise.correctAnswer, isCorrect)}
-                                    onSkip={handleSkip}
-                                    disabled={feedback !== null}
-                                />
-                            </Suspense>
                         )}
                     </ExerciseCard>
                 </main>

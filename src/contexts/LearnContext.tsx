@@ -11,7 +11,6 @@ import {
     toSignKey,
 } from '../utils/signDataLoader';
 import { LEVELS, MASTERY_THRESHOLD, getLevelById, type LevelInfo } from '../constants/levels';
-import { isCameraRecognizable } from '../utils/cameraSigns';
 
 export interface LearnState {
     exercises: Exercise[];
@@ -202,7 +201,7 @@ export function learnReducer(state: LearnState, action: LearnAction): LearnState
 interface LearnContextType {
     state: LearnState;
     startSession: (exerciseCount?: number) => Promise<void>;
-    startLevelSession: (levelId: number, exerciseCount?: number, cameraPractice?: boolean) => Promise<void>;
+    startLevelSession: (levelId: number, exerciseCount?: number) => Promise<void>;
     startPracticeSession: (signWords: string[]) => Promise<void>;
     resumeSession: () => Promise<void>;
     endSession: () => void;
@@ -519,7 +518,7 @@ export const LearnProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
     }, [loadSign]);
 
-    const generateLevelExercises = useCallback(async (levelId: number, count: number, cameraPractice: boolean = false): Promise<Exercise[]> => {
+    const generateLevelExercises = useCallback(async (levelId: number, count: number): Promise<Exercise[]> => {
         const level = getLevelById(levelId);
         if (!level) {
             throw new Error('Level not found');
@@ -531,32 +530,6 @@ export const LearnProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         const exercises: Exercise[] = [];
-
-        if (cameraPractice) {
-            // Only targets the classifier can detect (e.g. no "ten")
-            const practiceSigns = levelSigns.filter(isCameraRecognizable);
-            if (practiceSigns.length === 0) {
-                throw new Error('Camera practice is not available for this level');
-            }
-            const usedSigns = new Set<string>();
-            for (let i = 0; i < count; i++) {
-                let sign: string;
-                if (usedSigns.size >= practiceSigns.length) {
-                    sign = practiceSigns[Math.floor(Math.random() * practiceSigns.length)];
-                } else {
-                    const available = practiceSigns.filter(s => !usedSigns.has(s));
-                    sign = available[Math.floor(Math.random() * available.length)];
-                    usedSigns.add(sign);
-                }
-                exercises.push({
-                    id: `${sign}-${i}-${Date.now()}`,
-                    type: 'camera-practice',
-                    sign,
-                    correctAnswer: sign,
-                });
-            }
-            return exercises;
-        }
 
         const dueSet = new Set(storage.getSignsDueForReview());
         const dueSigns = levelSigns.filter(s => dueSet.has(s));
@@ -603,7 +576,7 @@ export const LearnProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return exercises;
     }, [state.signProgress]);
 
-    const startLevelSession = useCallback(async (levelId: number, exerciseCount: number = 10, cameraPractice: boolean = false) => {
+    const startLevelSession = useCallback(async (levelId: number, exerciseCount: number = 10) => {
         dispatch({ type: 'SET_LOADING', payload: true });
         dispatch({ type: 'SET_ERROR', payload: null });
         dispatch({ type: 'SELECT_LEVEL', payload: levelId });
@@ -613,7 +586,7 @@ export const LearnProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         storage.clearActiveSession();
 
         try {
-            const exercises = await generateLevelExercises(levelId, exerciseCount, cameraPractice);
+            const exercises = await generateLevelExercises(levelId, exerciseCount);
             const signsToLoad = [...new Set(exercises.map(e => e.sign))];
             await preloadSigns(signsToLoad);
 
