@@ -99,6 +99,26 @@
       overflow: hidden;
     }
   </style>
+  <!-- Applies the saved theme and text size before the first paint, so a dark
+       theme doesn't flash light while React loads (ThemeContext takes over after) -->
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var pref = localStorage.getItem('asl_theme') || 'auto';
+        if (pref !== 'light' && pref !== 'dark' && pref !== 'high-contrast') {
+          pref = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        root.setAttribute('data-theme', pref);
+        var size = localStorage.getItem('asl_text_size');
+        if (size === 'large' || size === 'x-large') root.setAttribute('data-text-size', size);
+      } catch (e) { /* storage blocked: light theme, normal size */ }
+    })();
+  </script>
+  <style>
+    html[data-theme="dark"], html[data-theme="dark"] body { background: #0f1419; color: #e4dfd0; }
+    html[data-theme="high-contrast"], html[data-theme="high-contrast"] body { background: #000; color: #fff; }
+  </style>
   <title>ASL Guide - Learn American Sign Language Free</title>
 </head>
 

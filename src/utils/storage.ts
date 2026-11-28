@@ -5,6 +5,7 @@ const STORAGE_KEYS = {
     SEARCH_HISTORY: 'asl_search_history',
     FAVORITES: 'asl_favorites',
     THEME: 'asl_theme',
+    TEXT_SIZE: 'asl_text_size',
     API_KEY: 'asl_custom_api_key',
     LAST_ACTIVITY: 'asl_last_activity',
     LEARNING_PROGRESS: 'asl_learn_progress',
@@ -14,6 +15,13 @@ const STORAGE_KEYS = {
     ONBOARDING_DISMISSED: 'asl_onboarding_dismissed',
     ACTIVE_SESSION: 'asl_active_session',
 } as const;
+
+/** Fired on window when learning stats (XP, streak) change in this tab */
+export const STATS_CHANGED_EVENT = 'asl:stats-changed';
+
+function notifyStatsChanged(): void {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(STATS_CHANGED_EVENT));
+}
 
 export interface ActiveSessionData {
     exercises: Exercise[];
@@ -186,6 +194,23 @@ export const storage = {
         }
     },
 
+    getTextSize(): 'normal' | 'large' | 'x-large' {
+        try {
+            const size = localStorage.getItem(STORAGE_KEYS.TEXT_SIZE);
+            return size === 'large' || size === 'x-large' ? size : 'normal';
+        } catch {
+            return 'normal';
+        }
+    },
+
+    setTextSize(size: 'normal' | 'large' | 'x-large'): void {
+        try {
+            localStorage.setItem(STORAGE_KEYS.TEXT_SIZE, size);
+        } catch {
+            // Storage blocked: the size still applies for this visit
+        }
+    },
+
     getCustomApiKey(): string | null {
         try {
             return localStorage.getItem(STORAGE_KEYS.API_KEY);
@@ -345,6 +370,7 @@ export const storage = {
             stats.lastActivityDate = today;
 
             localStorage.setItem(STORAGE_KEYS.LEARNING_STATS, JSON.stringify(stats));
+            notifyStatsChanged();
             return stats;
         } catch (error) {
             console.error('Failed to add XP:', error);
@@ -379,6 +405,7 @@ export const storage = {
             localStorage.removeItem(STORAGE_KEYS.LEARNING_SETTINGS);
             localStorage.removeItem(STORAGE_KEYS.LEVEL_PROGRESS);
             localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
+            notifyStatsChanged();
         } catch (error) {
             console.error('Failed to clear learning data:', error);
         }

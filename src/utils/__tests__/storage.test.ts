@@ -181,3 +181,15 @@ describe('storage - days and streaks', () => {
         expect(storage.addXP(10).streak).toBe(1);
     });
 });
+
+describe('storage - text size', () => {
+    beforeEach(() => { localStorageMock.clear(); });
+
+    it('remembers the chosen size and ignores anything unknown', () => {
+        expect(storage.getTextSize()).toBe('normal');
+        storage.setTextSize('x-large');
+        expect(storage.getTextSize()).toBe('x-large');
+        localStorageMock.setItem('asl_text_size', 'huge');
+        expect(storage.getTextSize()).toBe('normal');
+    });
+});

@@ -39,7 +39,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const [themePreference, setThemePreference] = useState<ThemePreference>(
         () => (storage.getTheme() as ThemePreference) || 'auto'
     );
-    const [textSize, setTextSizeState] = useState<TextSize>('normal');
+    const [textSize, setTextSizeState] = useState<TextSize>(() => storage.getTextSize());
 
     const systemTheme = useSyncExternalStore(
         subscribeToSystemTheme,
@@ -59,6 +59,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         document.documentElement.setAttribute('data-text-size', textSize);
+        storage.setTextSize(textSize);
     }, [textSize]);
 
     const setTheme = useCallback((newTheme: ThemePreference) => {

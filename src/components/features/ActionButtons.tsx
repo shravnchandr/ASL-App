@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { share } from '../../utils/share';
+import { showToast } from '../../utils/toast';
 import { print } from '../../utils/print';
 import { pdf } from '../../utils/pdf';
 import { useApp } from '../../contexts/AppContext';
@@ -15,23 +16,18 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ result }) => {
     const query = result.query;
     const signsCount = result.signs.length;
     const { isFavorite, addFavorite, removeFavorite } = useApp();
-    const [showCopySuccess, setShowCopySuccess] = useState(false);
     const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
     const favorite = isFavorite(query);
 
     const handleShare = async () => {
         const shareText = share.formatTranslationForSharing(query, signsCount);
-        const success = await share.shareContent({
+        const outcome = await share.shareContent({
             title: `ASL Translation: ${query}`,
             text: shareText,
             url: share.generateShareUrl(query),
         });
-
-        if (success) {
-            setShowCopySuccess(true);
-            announceToScreenReader('Translation shared successfully', 'polite');
-            setTimeout(() => setShowCopySuccess(false), 3000);
-        }
+        const message = share.outcomeMessage(outcome);
+        if (message) showToast(message.text, message.kind);
     };
 
     const handlePrint = () => {
@@ -57,8 +53,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ result }) => {
             announceToScreenReader('PDF downloaded successfully', 'polite');
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Failed to generate PDF';
-            announceToScreenReader(`Error: ${errorMessage}`, 'assertive');
-            alert(errorMessage);
+            showToast(`Couldn't save the PDF: ${errorMessage}`, 'error');
         } finally {
             setIsGeneratingPDF(false);
         }
@@ -117,11 +112,6 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ result }) => {
                 <span>{isGeneratingPDF ? 'Generating...' : 'Save PDF'}</span>
             </button>
 
-            {showCopySuccess && (
-                <div className="copy-success" role="status" aria-live="polite">
-                    ✓ Copied to clipboard
-                </div>
-            )}
         </div>
     );
 };

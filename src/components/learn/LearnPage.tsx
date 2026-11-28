@@ -1,11 +1,10 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { LearnProvider, useLearn } from '../../contexts/LearnContext';
 import { ExerciseCard } from './ExerciseCard';
 import { SignToWordExercise } from './SignToWordExercise';
 import { WordToSignExercise } from './WordToSignExercise';
 import { RecallExercise } from './RecallExercise';
-import { SignBrowser } from './SignBrowser';
 import { LevelSelector } from './LevelSelector';
 import { GemShape } from '../GemShape';
 import { formatSignName } from '../../utils/format';
@@ -43,7 +42,6 @@ const LearnPageContent: React.FC = () => {
     const [lastXp, setLastXp] = useState(0);
     const [signData, setSignData] = useState<SignData | null>(null);
     const [optionSignData, setOptionSignData] = useState<Array<{ sign: string; data: SignData | null }>>([]);
-    const [showSignBrowser, setShowSignBrowser] = useState(false);
     const { playSuccess, playError: playSoundError } = useSoundEffects();
 
     const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -72,10 +70,6 @@ const LearnPageContent: React.FC = () => {
                     void startPracticeSession(words);
                 }
             } catch { /* ignore parse errors */ }
-        }
-
-        if (searchParams.get('browse') === '1') {
-            setShowSignBrowser(true);
         }
 
         return () => {
@@ -434,10 +428,6 @@ const LearnPageContent: React.FC = () => {
         );
     }
 
-    if (showSignBrowser) {
-        return <SignBrowser onClose={() => setShowSignBrowser(false)} />;
-    }
-
     if (selectedLevelInfo && !state.isSessionActive) {
         const levelMastery = calculateLevelMastery(selectedLevelInfo.id);
         const dueCount = getReviewDueCountForLevel(selectedLevelInfo.id);
@@ -625,6 +615,9 @@ const LearnPageContent: React.FC = () => {
 };
 
 export const LearnPage: React.FC = () => {
+    // The sign library lives at /dictionary; old /learn?browse=1 links go there
+    const [searchParams] = useSearchParams();
+    if (searchParams.get('browse') === '1') return <Navigate to="/dictionary" replace />;
     return (
         <LearnProvider>
             <LearnPageContent />

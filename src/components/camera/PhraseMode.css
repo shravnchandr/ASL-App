@@ -334,3 +334,35 @@
   font-size: 0.875rem;
   color: var(--md-sys-color-on-surface-variant);
 }
+
+/* Diagnostics & evaluation: collapsed by default */
+.phrase-mode__diagnostics {
+  margin-top: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 12px;
+  padding: 0 16px;
+}
+
+.phrase-mode__diagnostics[open] {
+  padding-bottom: 16px;
+}
+
+.phrase-mode__diagnostics-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.phrase-mode__diagnostics-count {
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+.phrase-mode__diagnostics .camera-page__stats-section:first-of-type {
+  margin-top: 0;
+}

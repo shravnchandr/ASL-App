@@ -6,7 +6,9 @@ import { GeneralFeedbackModal } from './features/GeneralFeedbackModal';
 import { submitGeneralFeedback } from '../services/api/feedback';
 import { useApp } from '../contexts/AppContext';
 import { announceToScreenReader } from '../utils/accessibility';
-import { storage } from '../utils/storage';
+import { storage, STATS_CHANGED_EVENT } from '../utils/storage';
+import { SEARCH_SHORTCUT } from '../utils/shortcut';
+import { Toaster } from './Toaster';
 import './Layout.css';
 
 const PageLoader = () => (
@@ -23,13 +25,35 @@ const NAV_ITEMS = [
     { to: '/dictionary', label: 'Dictionary', end: false },
 ] as const;
 
+/** The current streak, updated when a lesson in this tab (or another tab) adds XP */
+function useStreak(): number {
+    return React.useSyncExternalStore(
+        onChange => {
+            const handleStorage = (e: StorageEvent) => { if (e.key === null || e.key === 'asl_learn_stats') onChange(); };
+            window.addEventListener(STATS_CHANGED_EVENT, onChange);
+            window.addEventListener('storage', handleStorage);
+            // A streak also expires at midnight with no write; re-read when the tab returns
+            document.addEventListener('visibilitychange', onChange);
+            return () => {
+                window.removeEventListener(STATS_CHANGED_EVENT, onChange);
+                window.removeEventListener('storage', handleStorage);
+                document.removeEventListener('visibilitychange', onChange);
+            };
+        },
+        () => storage.getLearningStats().streak,
+    );
+}
+
 export const Layout: React.FC = () => {
     const { customApiKey } = useApp();
     const [showApiKeyModal, setShowApiKeyModal] = useState(false);
     const [showFeedbackModal, setShowFeedbackModal] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const menuButtonRef = React.useRef<HTMLButtonElement>(null);
     const navigate = useNavigate();
-    const streak = storage.getLearningStats().streak;
+    // Asks the dictionary to focus its search box when it opens
+    const openSearch = React.useCallback(() => navigate('/dictionary', { state: { focusSearch: true } }), [navigate]);
+    const streak = useStreak();
 
     const handleGeneralFeedbackSubmit = async (category: string, feedbackText: string, email?: string) => {
         try {
@@ -52,12 +76,25 @@ export const Layout: React.FC = () => {
         const handleKey = (e: KeyboardEvent) => {
             if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
                 e.preventDefault();
-                navigate('/dictionary');
+                openSearch();
             }
         };
         window.addEventListener('keydown', handleKey);
         return () => window.removeEventListener('keydown', handleKey);
-    }, [navigate]);
+    }, [openSearch]);
+
+    // Escape closes the menu and returns focus to its button
+    React.useEffect(() => {
+        if (!menuOpen) return;
+        const handleKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setMenuOpen(false);
+                menuButtonRef.current?.focus();
+            }
+        };
+        document.addEventListener('keydown', handleKey);
+        return () => document.removeEventListener('keydown', handleKey);
+    }, [menuOpen]);
 
     return (
         <div className="layout">
@@ -112,8 +149,8 @@ export const Layout: React.FC = () => {
                     {/* Search shortcut */}
                     <button
                         className="layout__search-btn"
-                        onClick={() => navigate('/dictionary')}
-                        aria-label="Search signs (⌘K)"
+                        onClick={openSearch}
+                        aria-label={`Search signs (${SEARCH_SHORTCUT})`}
                     >
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" strokeWidth="2"
@@ -122,7 +159,7 @@ export const Layout: React.FC = () => {
                             <path d="M21 21l-4.3-4.3"/>
                         </svg>
                         <span>Search…</span>
-                        <kbd className="layout__kbd">⌘K</kbd>
+                        <kbd className="layout__kbd">{SEARCH_SHORTCUT}</kbd>
                     </button>
 
                     {/* Feedback */}
@@ -156,6 +193,7 @@ export const Layout: React.FC = () => {
 
                     <div className="layout__profile">
                         <button
+                            ref={menuButtonRef}
                             className={`layout__avatar${menuOpen ? ' layout__avatar--open' : ''}`}
                             onClick={() => setMenuOpen(open => !open)}
                             aria-label="Open menu"
@@ -174,10 +212,11 @@ export const Layout: React.FC = () => {
                                     onClick={() => setMenuOpen(false)}
                                 />
                                 <div className="layout__profile-menu" role="menu">
+                                    {/* Admin stays at /admin (password-gated), not in a menu every visitor sees */}
                                     {[
-                                        { label: 'Onboarding', to: '/onboarding' },
-                                        { label: 'Admin dashboard', to: '/admin' },
-                                        { label: 'Signs library', to: '/dictionary' },
+                                        { label: 'How it works', action: () => navigate('/onboarding') },
+                                        { label: 'Send feedback', action: () => setShowFeedbackModal(true) },
+                                        { label: 'Use your own API key', action: () => setShowApiKeyModal(true) },
                                     ].map(item => (
                                         <button
                                             key={item.label}
@@ -185,7 +224,7 @@ export const Layout: React.FC = () => {
                                             role="menuitem"
                                             onClick={() => {
                                                 setMenuOpen(false);
-                                                navigate(item.to);
+                                                item.action();
                                             }}
                                         >
                                             {item.label}
@@ -197,6 +236,8 @@ export const Layout: React.FC = () => {
                     </div>
                 </div>
             </header>
+
+            <Toaster />
 
             <main id="main-content" className="layout__main">
                 <Suspense fallback={<PageLoader />}>

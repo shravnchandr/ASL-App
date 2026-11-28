@@ -12,6 +12,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
     const { customApiKey, setCustomApiKey } = useApp();
     const [apiKey, setApiKey] = useState(customApiKey || '');
     const [showInstructions, setShowInstructions] = useState(false);
+    const [showKey, setShowKey] = useState(false);
     const modalRef = useRef<HTMLDivElement>(null);
 
     const requestClose = useModal(isOpen, modalRef, onClose);
@@ -61,15 +62,33 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
                         <label htmlFor="api-key-input" className="form-label">
                             Google Gemini API Key
                         </label>
-                        <input
-                            id="api-key-input"
-                            type="password"
-                            className="form-input"
-                            value={apiKey}
-                            onChange={(e) => setApiKey(e.target.value)}
-                            placeholder="Enter your API key..."
-                            autoComplete="off"
-                        />
+                        <div className="api-key-modal__input-row">
+                            <input
+                                id="api-key-input"
+                                type={showKey ? 'text' : 'password'}
+                                className="form-input"
+                                value={apiKey}
+                                onChange={(e) => setApiKey(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        handleSave();
+                                    }
+                                }}
+                                placeholder="Enter your API key..."
+                                autoComplete="off"
+                                spellCheck={false}
+                            />
+                            <button
+                                type="button"
+                                className="api-key-modal__reveal"
+                                onClick={() => setShowKey(v => !v)}
+                                aria-pressed={showKey}
+                                aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                            >
+                                {showKey ? 'Hide' : 'Show'}
+                            </button>
+                        </div>
                     </div>
 
                     <button
