@@ -392,7 +392,7 @@ export const SignBrowserPage: React.FC = () => {
                             <div key={letter} id={`sbp-section-${letter}`} className="sbp__section">
                                 <div className="sbp__section-header">
                                     <span className="sbp__section-letter">{letter}</span>
-                                    <span className="sbp__section-count">{grouped[letter].length} signs</span>
+                                    <span className="sbp__section-count">{grouped[letter].length} {grouped[letter].length === 1 ? 'sign' : 'signs'}</span>
                                 </div>
                                 <div className="sbp__grid">
                                     {grouped[letter].map(sign => (

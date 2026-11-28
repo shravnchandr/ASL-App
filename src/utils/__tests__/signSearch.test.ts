@@ -16,7 +16,7 @@ describe('dictionary search', () => {
     });
 
     it('finds same-meaning words, and says why', () => {
-        const cases: Record<string, string> = { mom: 'mother', restroom: 'bathroom', done: 'finished', hi: 'hello', eat: 'food', sept: 'september', grandma: 'grandmother', mad: 'angry' };
+        const cases: Record<string, string> = { mom: 'mother', restroom: 'bathroom', done: 'finished', hi: 'hello', eat: 'food', grandma: 'grandmother', mad: 'angry' };
         for (const [q, sign] of Object.entries(cases)) {
             const hit = search(q).hits[0];
             expect(hit.sign, q).toBe(sign);
@@ -70,6 +70,32 @@ describe('dictionary search', () => {
         expect(search('dad')).toEqual({ hits: [], related: ['family'] });
         expect(search('drink')).toEqual({ hits: [], related: ['water'] });
         expect(search('mom').related).toEqual([]);
+    });
+
+    it('finds nothing for punctuation alone, instead of every sign', () => {
+        for (const q of ['?', '...', '-', 'fs-', '!!']) expect(search(q), q).toEqual({ hits: [], related: [] });
+    });
+
+    it('normalises each word of a phrase like the whole query', () => {
+        expect(new Set(top('good morning!'))).toEqual(new Set(['good', 'morning']));
+        expect(top('hi, mom')).toEqual(expect.arrayContaining(['hello', 'mother']));
+        expect(top('need 3')).toEqual(expect.arrayContaining(['need', 'three']));
+    });
+
+    it('ranks closer spellings first', () => {
+        // "bathaaom" is 2 edits from "bathrom" and sorts first by name; "bathroom" is 1 edit
+        const hits = searchSigns('bathrom', ['bathaaom', 'bathroom'], () => undefined).hits;
+        expect(hits.map(h => h.sign)).toEqual(['bathroom', 'bathaaom']);
+    });
+
+    it('shows no note when an abbreviation is just the start of the name', () => {
+        expect(search('jan').hits[0]).toMatchObject({ sign: 'january' });
+        expect(search('jan').hits[0].reason).toBeUndefined();
+        expect(search('jan 3').hits.map(h => h.sign)).toEqual(expect.arrayContaining(['january', 'three']));
+    });
+
+    it('keeps words with their own ASL sign as related, not the same', () => {
+        expect(search('terrible')).toEqual({ hits: [], related: ['bad'] });
     });
 
     it('returns every sign for an empty search', () => {

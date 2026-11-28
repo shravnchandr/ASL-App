@@ -7,7 +7,7 @@ import { toSignKey } from './signDataLoader';
 export type MatchReason =
     | { kind: 'alias'; term: string }      // a same-meaning word (restroom → bathroom)
     | { kind: 'category'; term: string }   // a group name (months, feelings)
-    | { kind: 'typo'; term: string };      // a close spelling (tomorow → tomorrow)
+    | { kind: 'typo'; term: string };      // a close spelling (tomorow → tomorrow): the word it was close to
 
 export interface SearchHit {
     sign: string;
@@ -124,8 +124,11 @@ export function searchSigns(
     if (!raw) return { hits: signs.map(sign => ({ sign, score: 0 })), related: [] };
 
     const qKey = compact(toSignKey(raw));           // "3" → three, "thank-you" → thankyou
-    const qForms = stemForms(compact(raw));
-    const words = raw.split(' ').filter(Boolean);
+    // Nothing searchable ("?", "...", "fs-"): no results, not every sign as a prefix of ""
+    if (!qKey) return { hits: [], related: [] };
+    const qForms = stemForms(qKey);
+    // Each word normalised the same way: "good morning!", "hi, mom", "need 3"
+    const words = raw.split(' ').map(w => compact(toSignKey(w))).filter(Boolean);
     const best = new Map<string, SearchHit>();
     const offer = (hit: SearchHit) => {
         const prev = best.get(hit.sign);
@@ -139,7 +142,8 @@ export function searchSigns(
 
         if (qKey && qKey === key) { offer({ sign, score: SCORE.exact }); continue; }
         const alias = same.find(a => compact(a) === qKey);
-        if (alias) offer({ sign, score: SCORE.alias, reason: { kind: 'alias', term: alias } });
+        // An alias that is just the start of the name (jan, sept) needs no note
+        if (alias) offer({ sign, score: SCORE.alias, reason: key.startsWith(compact(alias)) ? undefined : { kind: 'alias', term: alias } });
         if (key.length > 1 && overlaps(qForms, stemForms(key))) offer({ sign, score: SCORE.stem });
         const aliasStem = same.find(a => overlaps(qForms, stemForms(compact(a))));
         if (aliasStem) offer({ sign, score: SCORE.aliasStem, reason: { kind: 'alias', term: aliasStem } });
@@ -151,8 +155,8 @@ export function searchSigns(
         if (words.length > 1) {
             for (const word of words) {
                 const forms = stemForms(word);
-                if ((key.length > 1 && overlaps(forms, stemForms(key))) || same.some(a => a === word)) {
-                    offer({ sign, score: SCORE.word, reason: key === compact(word) ? undefined : { kind: 'alias', term: word } });
+                if ((key.length > 1 && overlaps(forms, stemForms(key))) || same.some(a => compact(a) === word)) {
+                    offer({ sign, score: SCORE.word, reason: key === word || key.startsWith(word) ? undefined : { kind: 'alias', term: word } });
                 }
             }
         }
@@ -180,8 +184,14 @@ export function searchSigns(
                 const key = compact(sign);
                 if (key.length === 1) continue;
                 const candidates = [key, ...(SIGN_ALIASES[sign]?.same ?? []).map(compact)];
-                const close = candidates.find(c => c.length > 1 && editDistance(qKey, c, budget) <= budget);
-                if (close) offer({ sign, score: SCORE.typo, reason: { kind: 'typo', term: close === key ? formatSignName(sign).toLowerCase() : close } });
+                // The closest spelling counts, and closer signs rank first
+                let dist = budget + 1;
+                let closest = key;
+                for (const c of candidates) {
+                    const d = c.length > 1 ? editDistance(qKey, c, budget) : budget + 1;
+                    if (d < dist) { dist = d; closest = c; }
+                }
+                if (dist <= budget) offer({ sign, score: SCORE.typo - dist, reason: { kind: 'typo', term: closest } });
             }
         }
     }

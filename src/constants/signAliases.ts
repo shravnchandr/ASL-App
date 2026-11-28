@@ -27,7 +27,7 @@ export const SIGN_ALIASES: Readonly<Record<string, SignAliases>> = {
     tired: { same: ['exhausted', 'weary', 'fatigued'], related: ['sleepy'] },
     hungry: { same: ['starving', 'famished'] },
     thirsty: { same: ['parched'] },
-    bad: { same: ['terrible', 'awful'] },
+    bad: { related: ['terrible', 'awful'] },  // their own ASL signs, like great / nice for good
     good: { related: ['great', 'nice', 'fine'] },
     sorry: { same: ['apologize', 'apology', 'apologies'] },
 
