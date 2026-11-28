@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { trapFocus, handleEscapeKey } from '../utils/accessibility';
+import React, { useState, useRef } from 'react';
+import { useModal } from '../hooks/useModal';
 import './FeedbackModal.css';
 
 interface FeedbackModalProps {
@@ -23,20 +23,8 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     const modalRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-    useEffect(() => {
-        if (!isOpen) return;
-
-        const cleanup = modalRef.current ? trapFocus(modalRef.current) : () => { };
-        const cleanupEscape = handleEscapeKey(onClose);
-        document.body.style.overflow = 'hidden';
-        setTimeout(() => textareaRef.current?.focus(), 100);
-
-        return () => {
-            cleanup();
-            cleanupEscape();
-            document.body.style.overflow = '';
-        };
-    }, [isOpen, onClose]);
+    // Escape and the backdrop don't close it while the feedback is being sent
+    const requestClose = useModal(isOpen, modalRef, onClose, { initialFocusRef: textareaRef, canClose: !isSubmitting });
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -50,7 +38,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     if (!isOpen) return null;
 
     return (
-        <div className="modal-backdrop" onClick={onClose} role="presentation">
+        <div className="modal-backdrop" onClick={requestClose} role="presentation">
             <div
                 ref={modalRef}
                 className="modal-container"
@@ -66,7 +54,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                     </h2>
                     <button
                         className="modal-close"
-                        onClick={onClose}
+                        onClick={requestClose}
                         aria-label="Close feedback form"
                         disabled={isSubmitting}
                     >

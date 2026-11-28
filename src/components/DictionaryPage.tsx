@@ -462,11 +462,22 @@ export const DictionaryPage: React.FC = () => {
         setLoadingHint(null);
     };
 
+    // The rate-limit countdown ticks every second (up to a day for the daily
+    // limit) and re-renders the page; it belongs to one error only
+    const clearCountdown = () => {
+        if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+        setRateLimitCountdown(0);
+    };
+
     const handleSearch = useCallback(async (query: string) => {
         abortControllerRef.current?.abort();
         const controller = new AbortController();
         abortControllerRef.current = controller;
         lastQueryRef.current = query;
+        // An aborted search no longer owns these, so it won't clear them itself
+        clearLoadingTimers();
+        clearCountdown();
 
         const cached = readCachedResult(query);
         if (cached) {
@@ -474,13 +485,13 @@ export const DictionaryPage: React.FC = () => {
             setError(null);
             setIsLoading(false);
             setSearchParams({ q: query }, { replace: true });
+            addToHistory(query);
             return;
         }
 
         setIsLoading(true);
         setError(null);
         setResult(null);
-        clearLoadingTimers();
         loadingTimersRef.current = [
             setTimeout(() => setLoadingHint('Taking a bit longer than usual…'), 4000),
             setTimeout(() => setLoadingHint('The AI is busy — retrying in the background. Hang tight!'), 8000),
@@ -494,6 +505,7 @@ export const DictionaryPage: React.FC = () => {
 
         try {
             const response = await translateToASL(query, controller.signal);
+            if (abortControllerRef.current !== controller) return;  // a newer search took over
             setResult(response);
             writeCachedResult(query, response);
             announceToScreenReader(`Found ${response.signs.length} signs for ${query}`, 'polite');
@@ -508,10 +520,9 @@ export const DictionaryPage: React.FC = () => {
             if (rlMatch) {
                 const secs = parseInt(rlMatch[1], 10);
                 setRateLimitCountdown(secs);
-                if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
                 countdownTimerRef.current = setInterval(() => {
                     setRateLimitCountdown(prev => {
-                        if (prev <= 1) { clearInterval(countdownTimerRef.current!); return 0; }
+                        if (prev <= 1) { clearCountdown(); return 0; }
                         return prev - 1;
                     });
                 }, 1000);
@@ -540,6 +551,8 @@ export const DictionaryPage: React.FC = () => {
             // Navigated back to the bare page: show the landing state
             lastQueryRef.current = null;
             abortControllerRef.current?.abort();
+            clearLoadingTimers();
+            clearCountdown();
             setResult(null);
             setError(null);
             setIsLoading(false);
@@ -605,6 +618,9 @@ export const DictionaryPage: React.FC = () => {
                         abortControllerRef.current?.abort();
                         setIsLoading(false);
                         clearLoadingTimers();
+                        // Back to the bare page, so a refresh doesn't start it again
+                        lastQueryRef.current = null;
+                        setSearchParams({}, { replace: true });
                     }}
                 />
             )}
@@ -623,7 +639,6 @@ export const DictionaryPage: React.FC = () => {
                     : 'Something went wrong';
 
                 const currentQuery = searchParams.get('q') || '';
-                const canRetry = isAiBusy || isNetwork || isRateLimit;
                 const retryDisabled = isRateLimit && rateLimitCountdown > 0;
 
                 const handleReportError = async () => {
@@ -658,8 +673,11 @@ export const DictionaryPage: React.FC = () => {
                                     className="error-card__retry"
                                     disabled={retryDisabled}
                                     onClick={() => {
-                                        setError(null);
-                                        if (canRetry && currentQuery) handleSearch(currentQuery);
+                                        // Retry any error the user asks to (a server error
+                                        // may well pass on a second try); without a query,
+                                        // just dismiss it
+                                        if (currentQuery) void handleSearch(currentQuery);
+                                        else setError(null);
                                     }}
                                 >
                                     {retryDisabled ? `Try again in ${formatWait(rateLimitCountdown)}` : 'Try Again'}

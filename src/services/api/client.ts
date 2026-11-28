@@ -25,3 +25,17 @@ export function setCustomApiKey(apiKey: string | null): void {
 export function customApiKeyHeaders(): Record<string, string> {
     return customApiKey ? { 'X-Custom-API-Key': customApiKey } : {};
 }
+
+/**
+ * A readable message from a FastAPI error body. `detail` is a string for our own
+ * errors but a list of {msg} objects for 422 validation errors, which would
+ * otherwise show as "[object Object]".
+ */
+export function errorDetail(detail: unknown, fallback: string): string {
+    if (typeof detail === 'string' && detail) return detail;
+    if (Array.isArray(detail)) {
+        const msg = (detail[0] as { msg?: unknown } | undefined)?.msg;
+        if (typeof msg === 'string' && msg) return msg.replace(/^Value error, /, '');
+    }
+    return fallback;
+}

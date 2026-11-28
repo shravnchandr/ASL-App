@@ -19,6 +19,7 @@ from deps import limiter
 from db import init_db, engine, retention_loop
 from cache import init_redis, close_redis
 from middleware import add_security_headers, analytics_tracking_middleware
+from middleware import _background_tasks as _pending_analytics
 from routes import translate_router, feedback_router, admin_router
 
 # One import path for the pipeline package: routes/translate.py also imports
@@ -37,13 +38,20 @@ async def lifespan(app: FastAPI):
     await init_redis()
     # Anonymous requests use the shared key when configured (see routes/translate.py),
     # so build the pipeline (shared client + grammar context cache) around that key.
-    app.state.asl_graph = build_asl_graph(
+    # In a thread: creating the grammar cache is a blocking Gemini call (up to the
+    # HTTP timeout) and would otherwise stall the event loop during startup
+    app.state.asl_graph = await asyncio.to_thread(
+        build_asl_graph,
         settings.shared_api_key or settings.google_api_key or None, settings.model_name,
         time_budget_s=settings.translate_timeout_seconds,
     )
     app_logger.info(f"ASL pipeline initialized (model={settings.model_name})")
     yield
     retention_task.cancel()
+    # Let pending analytics writes finish before the engine goes away
+    if _pending_analytics:
+        await asyncio.wait(list(_pending_analytics), timeout=5)
+    await asyncio.gather(retention_task, return_exceptions=True)
     app.state.asl_graph.close()
     await close_redis()
     await engine.dispose()
@@ -95,9 +103,10 @@ app.include_router(feedback_router, prefix=settings.api_prefix)
 app.include_router(admin_router, prefix=settings.api_prefix)
 
 
-# Paths that must 404 when missing rather than fall back to index.html — the
-# service worker caches these as data, so an HTML 200 would be cached as JSON.
-_NO_SPA_FALLBACK = ("sign-data/", "models/")
+# Top-level directories whose missing paths must 404 rather than fall back to
+# index.html — the service worker caches these as data, so an HTML 200 would be
+# cached as JSON — plus the API and build assets, which are never SPA routes.
+_NO_SPA_FALLBACK = frozenset({"sign-data", "models", "api", "assets"})
 
 
 def resolve_spa_path(static_root: Path, full_path: str) -> Optional[Path]:
@@ -113,7 +122,9 @@ def resolve_spa_path(static_root: Path, full_path: str) -> Optional[Path]:
         return None
     if file_path.is_file():
         return file_path
-    if full_path.startswith(_NO_SPA_FALLBACK):
+    # Checked on the resolved path: "./sign-data/x.json" and a bare "sign-data" too
+    parts = file_path.relative_to(root).parts
+    if parts and parts[0] in _NO_SPA_FALLBACK:
         return None
     return root / "index.html"
 

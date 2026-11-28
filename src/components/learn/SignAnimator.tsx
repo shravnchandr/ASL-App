@@ -437,10 +437,15 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
         if (frame.left_hand) drawHand(ctx, frame.left_hand, colors.leftHand);
         if (frame.right_hand) drawHand(ctx, frame.right_hand, colors.rightHand);
 
-        if (frame.right_hand) {
-            renderHandZoom(frame.right_hand, colors.rightHand, 'Right Hand');
-        } else if (frame.left_hand) {
-            renderHandZoom(frame.left_hand, colors.leftHand, 'Left Hand');
+        // The hand with enough points; with neither, the panel is cleared ("No hand")
+        // rather than keeping the last frame's hand
+        const usable = (hand: Coordinate[] | null | undefined) => !!hand && hand.filter(Boolean).length >= 5;
+        if (usable(frame.right_hand)) {
+            renderHandZoom(frame.right_hand!, colors.rightHand, 'Right Hand');
+        } else if (usable(frame.left_hand)) {
+            renderHandZoom(frame.left_hand!, colors.leftHand, 'Left Hand');
+        } else {
+            renderHandZoom([], colors.rightHand, '');
         }
     }, [config.width, config.height, isDarkMode, computeTransform, drawPose, drawFace, drawHand, renderHandZoom]);
 
@@ -449,10 +454,16 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
         onFrameChangeRef.current = onFrameChange;
     });
 
+    const showInfo = size === 'large';
+
+    // Draws the frame directly. React state holds it only where the frame counter
+    // is shown (large): other sizes would re-render 30 times a second for nothing.
     const seek = useCallback((frame: number) => {
         frameRef.current = frame;
-        setCurrentFrame(frame);
-    }, []);
+        const data = signData?.frames[frame];
+        if (data) renderFrame(data);
+        if (showInfo) setCurrentFrame(frame);
+    }, [signData, renderFrame, showInfo]);
 
     // Frame advancement happens in the rAF callback, not inside a state updater:
     // updaters must be pure, and parent callbacks set state in other components.
@@ -490,26 +501,24 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
         };
     }, [isPlaying, signData, animate]);
 
+    // Redraw the frame being shown when the drawing changes (theme, size): a
+    // paused animation stays on its frame instead of jumping back to the first
     useEffect(() => {
-        if (signData && signData.frames[currentFrame]) {
-            renderFrame(signData.frames[currentFrame]);
-        }
-    }, [signData, currentFrame, renderFrame]);
-
-    useEffect(() => {
-        if (signData && signData.frames[0]) {
-            renderFrame(signData.frames[0]);
-        }
+        const data = signData?.frames[frameRef.current];
+        if (data) renderFrame(data);
     }, [signData, renderFrame]);
 
+    // A new sign, or a rewind: back to the first frame. Keyed on the sign, not on
+    // seek (which changes with the theme), so a theme change doesn't rewind.
+    const seekRef = useRef(seek);
+    useEffect(() => { seekRef.current = seek; });
     useEffect(() => {
-        seek(0);
+        seekRef.current(0);
         lastFrameTimeRef.current = performance.now();
         onFrameChangeRef.current?.(0);
-    }, [signData?.sign, resetToken, seek]);
+    }, [signData?.sign, resetToken]);
 
     const showZoom = config.handZoomSize > 0;
-    const showInfo = size === 'large';
 
     if (!signData) {
         return (

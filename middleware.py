@@ -26,12 +26,15 @@ async def add_security_headers(request: Request, call_next):
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Strict-Transport-Security"] = (
-        "max-age=31536000; includeSubDomains"
-    )
+    # The legacy XSS auditor is gone from browsers and could itself be abused; 0 turns it off
+    response.headers["X-XSS-Protection"] = "0"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
     if settings.environment == "production":
+        # HTTPS only (Cloud Run); meaningless over plain HTTP in development
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
@@ -40,6 +43,11 @@ async def add_security_headers(request: Request, call_next):
             "font-src 'self' data: https://fonts.gstatic.com; "
             "connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com; "
             "worker-src 'self' blob: https://cdn.jsdelivr.net; "
+            # No plugins, no <base> rewriting, no framing, forms only to this site
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "frame-ancestors 'none'; "
+            "form-action 'self'"
         )
 
     return response

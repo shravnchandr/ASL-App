@@ -19,6 +19,19 @@ const CONNECTION_WIDTH = 2;
 
 export function CameraView({ videoRef, isLoading, facingMode, landmarks }: CameraViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // The video's displayed size, kept by a ResizeObserver: reading layout on
+  // every frame forces a reflow, and setting canvas.width reallocates its buffer
+  const sizeRef = useRef<{ width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      sizeRef.current = { width: Math.round(entry.contentRect.width), height: Math.round(entry.contentRect.height) };
+    });
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [videoRef]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -28,13 +41,14 @@ export function CameraView({ videoRef, isLoading, facingMode, landmarks }: Camer
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const updateCanvasSize = () => {
-      const rect = video.getBoundingClientRect();
-      canvas.width = rect.width;
-      canvas.height = rect.height;
-    };
-
-    updateCanvasSize();
+    // Resize only when the video's box changed (first frame: measure it once)
+    const size = sizeRef.current ?? (sizeRef.current = {
+      width: Math.round(video.clientWidth), height: Math.round(video.clientHeight),
+    });
+    if (canvas.width !== size.width || canvas.height !== size.height) {
+      canvas.width = size.width;
+      canvas.height = size.height;
+    }
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -50,32 +64,29 @@ export function CameraView({ videoRef, isLoading, facingMode, landmarks }: Camer
     ctx.lineWidth = CONNECTION_WIDTH;
     ctx.lineCap = 'round';
 
+    const points = landmarks.map(toCanvas);
+
+    // One path per style: a single stroke and a single (glowing) fill per frame,
+    // instead of 21 of each with a shadow blur on every dot
+    ctx.beginPath();
     for (const [start, end] of HAND_CONNECTIONS) {
-      const startLm = landmarks[start];
-      const endLm = landmarks[end];
-      if (!startLm || !endLm) continue;
-
-      const from = toCanvas(startLm);
-      const to = toCanvas(endLm);
-
-      ctx.beginPath();
+      const from = points[start];
+      const to = points[end];
+      if (!from || !to) continue;
       ctx.moveTo(from.x, from.y);
       ctx.lineTo(to.x, to.y);
-      ctx.stroke();
     }
+    ctx.stroke();
 
     ctx.fillStyle = LANDMARK_COLOR;
     ctx.shadowColor = LANDMARK_COLOR;
     ctx.shadowBlur = 8;
-
-    for (const lm of landmarks) {
-      const { x, y } = toCanvas(lm);
-
-      ctx.beginPath();
+    ctx.beginPath();
+    for (const { x, y } of points) {
+      ctx.moveTo(x + LANDMARK_RADIUS, y);
       ctx.arc(x, y, LANDMARK_RADIUS, 0, 2 * Math.PI);
-      ctx.fill();
     }
-
+    ctx.fill();
     ctx.shadowBlur = 0;
   }, [landmarks, facingMode, videoRef]);
 

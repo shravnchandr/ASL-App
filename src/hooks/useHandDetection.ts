@@ -25,7 +25,10 @@ export const HAND_LANDMARKER_MODEL_PATH = 'https://storage.googleapis.com/mediap
 export const isWebGLAvailable = (): boolean => {
   try {
     const canvas = document.createElement('canvas');
-    return !!(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    // Release the probe now: browsers allow only a few live WebGL contexts
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return !!gl;
   } catch {
     return false;
   }
@@ -97,6 +100,8 @@ export function useHandDetection(): UseHandDetectionResult {
 
   const processFrame = useCallback((video: HTMLVideoElement) => {
     if (!_singleton.landmarker) return;
+    // No frame yet (camera starting, or between streams): MediaPipe throws on it
+    if (video.readyState < 2 || video.videoWidth === 0) return;
 
     try {
       const startTimeMs = performance.now();
@@ -111,14 +116,8 @@ export function useHandDetection(): UseHandDetectionResult {
         }));
         setLandmarks(converted);
 
-        if (results.landmarks && results.landmarks.length > 0) {
-          const normalized: NormalizedLandmark[] = results.landmarks[0].map((lm) => ({
-            x: lm.x,
-            y: lm.y,
-            z: lm.z,
-          }));
-          setNormalizedLandmarks(normalized);
-        }
+        // Always this frame's (or none): the overlay must not keep the last frame's points
+        setNormalizedLandmarks(results.landmarks?.[0]?.map((lm) => ({ x: lm.x, y: lm.y, z: lm.z })) ?? null);
 
         setIsHandDetected(true);
       } else {

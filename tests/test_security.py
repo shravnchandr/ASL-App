@@ -55,6 +55,10 @@ class TestResolveSpaPath:
         (evil / "x.txt").write_text("x")
         assert resolve_spa_path(static_root, "../dist-evil/x.txt") is None
 
+    @pytest.mark.parametrize("path", ["./sign-data/signs/missing.json", "sign-data", "api", "./api/x", "models"])
+    def test_data_and_api_paths_never_get_the_app_shell(self, static_root: Path, path):
+        assert resolve_spa_path(static_root, path) is None
+
     def test_missing_data_file_404s_instead_of_index(self, static_root: Path):
         assert resolve_spa_path(static_root, "sign-data/signs/hello.json") is not None
         assert resolve_spa_path(static_root, "sign-data/signs/missing.json") is None
@@ -373,6 +377,13 @@ class TestForwardedTrustBoundary:
     def test_garbage_entry_falls_back_to_peer(self):
         assert get_real_ip(_request("not-an-ip", peer="10.1.2.3")) == "10.1.2.3"
 
+    def test_ipv4_mapped_addresses_are_plain_ipv4(self, monkeypatch):
+        monkeypatch.setattr(get_settings(), "trusted_proxy_hops", 1)
+        # A dual-stack socket reports the IPv4 load balancer as ::ffff:10.0.0.1
+        assert get_real_ip(_request("203.0.113.9", peer="::ffff:10.0.0.1")) == "203.0.113.9"
+        assert get_real_ip(_request("::ffff:203.0.113.9")) == "203.0.113.9"
+        assert get_real_ip(_request(None, peer="::ffff:198.51.100.7")) == "198.51.100.7"
+
     def test_reads_every_header_when_the_proxy_adds_its_own(self, monkeypatch):
         monkeypatch.setattr(get_settings(), "trusted_proxy_hops", 1)
         # Client forged the first header; the proxy added a second with the real address
@@ -443,3 +454,22 @@ class TestAbandonedJobs:
         assert exc.value.status_code == 503
         assert _time.monotonic() - start < 0.1  # rejected immediately, not after the deadline
         await asyncio.gather(running, queued)
+
+
+async def test_production_security_headers(client, monkeypatch):
+    from middleware import settings as middleware_settings
+
+    monkeypatch.setattr(middleware_settings, "environment", "production")
+    headers = (await client.get("/health")).headers
+    csp = headers["Content-Security-Policy"]
+    for directive in ("object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'", "form-action 'self'"):
+        assert directive in csp
+    # MediaPipe and ONNX Runtime still load (see CLAUDE.md "Security Headers")
+    assert "'wasm-unsafe-eval'" in csp and "worker-src 'self' blob:" in csp
+    assert headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert headers["X-XSS-Protection"] == "0"
+    assert "Strict-Transport-Security" in headers
+
+
+async def test_no_hsts_over_plain_http_in_development(client):
+    assert "Strict-Transport-Security" not in (await client.get("/health")).headers

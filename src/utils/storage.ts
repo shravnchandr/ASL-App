@@ -101,6 +101,17 @@ function toSignProgress(v: unknown): SignProgress | null {
     };
 }
 
+/**
+ * A calendar day in the user's own time zone (YYYY-MM-DD), `offsetDays` from today.
+ * Streaks and reviews follow the user's day: toISOString() gives the UTC day,
+ * which in New York turns over at 7 pm.
+ */
+export function localDay(offsetDays = 0, now = new Date()): string {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export const storage = {
     getSearchHistory(): string[] {
         const history = readJson(STORAGE_KEYS.SEARCH_HISTORY);
@@ -274,9 +285,7 @@ export const storage = {
             existing.easeFactor = existing.easeFactor + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02));
             existing.easeFactor = Math.max(1.3, existing.easeFactor);
 
-            const next = new Date();
-            next.setDate(next.getDate() + existing.interval);
-            existing.nextReview = next.toISOString().split('T')[0];
+            existing.nextReview = localDay(existing.interval);
 
             // Mastery = 80% accuracy weight + 20% repetition confidence
             const accuracy = existing.timesStudied >= 3
@@ -298,7 +307,7 @@ export const storage = {
      */
     getSignsDueForReview(): string[] {
         const progress = this.getLearningProgress();
-        const today = new Date().toISOString().split('T')[0];
+        const today = localDay();
         return Object.entries(progress)
             .filter(([, p]) => p.nextReview && p.nextReview <= today)
             .sort(([, a], [, b]) => (a.nextReview || '').localeCompare(b.nextReview || ''))
@@ -308,11 +317,15 @@ export const storage = {
     getLearningStats(): LearningStats {
         const stats = readJson(STORAGE_KEYS.LEARNING_STATS);
         const s = isRecord(stats) ? stats : {};
+        const lastActivityDate = typeof s.lastActivityDate === 'string' ? s.lastActivityDate : '';
+        // A streak survives only while the last activity was today or yesterday;
+        // the stored number is only updated by the next activity
+        const alive = lastActivityDate === localDay() || lastActivityDate === localDay(-1);
         return {
             totalXP: finiteOr(s.totalXP, 0),
             level: finiteOr(s.level, 1, 1),
-            streak: finiteOr(s.streak, 0),
-            lastActivityDate: typeof s.lastActivityDate === 'string' ? s.lastActivityDate : '',
+            streak: alive ? finiteOr(s.streak, 0) : 0,
+            lastActivityDate,
         };
     },
 
@@ -321,8 +334,8 @@ export const storage = {
             const stats = this.getLearningStats();
             stats.totalXP += amount;
             stats.level = Math.floor(stats.totalXP / 100) + 1;
-            const today = new Date().toISOString().split('T')[0];
-            const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+            const today = localDay();
+            const yesterday = localDay(-1);
 
             if (stats.lastActivityDate === yesterday) {
                 stats.streak += 1;

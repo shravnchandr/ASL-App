@@ -50,7 +50,8 @@ async def get_admin_feedback(
                 "query": item.query,
                 "rating": item.rating,
                 "feedback_text": item.feedback_text,
-                "timestamp": item.timestamp.isoformat(),
+                # Stored as naive UTC; with the offset, browsers don't read it as local time
+                "timestamp": item.timestamp.replace(tzinfo=timezone.utc).isoformat(),
                 "feedback_type": item.feedback_type,
                 "category": item.category,
                 "email": item.email,

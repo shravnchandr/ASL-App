@@ -14,24 +14,16 @@ export function RateLimitBanner({ customApiKey, refreshKey = 0 }: RateLimitBanne
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
-        if (!customApiKey) {
-            fetchRateLimit();
-        } else {
-            setIsLoading(false);
-            setRateLimitStatus(null);
-        }
+        if (customApiKey) return;  // not shown with the user's own key
+        // Only the latest request may update: after quick translations an older
+        // answer arriving last would otherwise show a stale count
+        let cancelled = false;
+        getRateLimitStatus()
+            .then(status => { if (!cancelled) setRateLimitStatus(status); })
+            .catch(error => console.error('Failed to fetch rate limit:', error))
+            .finally(() => { if (!cancelled) setIsLoading(false); });
+        return () => { cancelled = true; };
     }, [customApiKey, refreshKey]);
-
-    const fetchRateLimit = async () => {
-        try {
-            const status = await getRateLimitStatus();
-            setRateLimitStatus(status);
-        } catch (error) {
-            console.error('Failed to fetch rate limit:', error);
-        } finally {
-            setIsLoading(false);
-        }
-    };
 
     if (isLoading || customApiKey || !rateLimitStatus?.shared_key_available) {
         return null;

@@ -25,6 +25,10 @@ export async function translateToASL(text: string, signal?: AbortSignal): Promis
             if (status === 503) {
                 throw new Error('ai_busy: The AI service is experiencing high demand. Please try again in a few seconds.');
             }
+            // The 60 s client timeout: the server is slow, the connection is fine
+            if (axiosError.code === 'ECONNABORTED' || axiosError.code === 'ETIMEDOUT') {
+                throw new Error('server: The translation took too long. Please try again.');
+            }
             if (!axiosError.response) {
                 throw new Error('network: Unable to connect. Please check your internet connection and try again.');
             }

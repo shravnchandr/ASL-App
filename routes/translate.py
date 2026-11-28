@@ -109,6 +109,10 @@ async def _run_pipeline(asl_graph, text: str, api_key: str | None, dedupe: bool)
             _queued.discard(j)
             if k and _inflight.get(k) is j:
                 del _inflight[k]
+            # Read a failure even when every caller has gone (timed out), so it
+            # isn't logged as "Task exception was never retrieved"
+            if not _t.cancelled() and _t.exception() is not None and j.waiters == 0:
+                app_logger.warning(f"Abandoned translation job failed: {_t.exception()}")
 
         job.task.add_done_callback(_done)
         if key:
@@ -184,7 +188,8 @@ async def translate_to_asl(
             return TranslateResponse(**{**cached_result, "query": translate_req.text})
 
         asl_graph = request.app.state.asl_graph
-        custom_api_key = request.headers.get("X-Custom-API-Key")
+        # A key pasted with a trailing space or newline is still the same key
+        custom_api_key = (request.headers.get("X-Custom-API-Key") or "").strip() or None
         api_key_to_use = None
         key_type = "server"
         server_key = _server_api_key()
@@ -342,6 +347,7 @@ async def _refund_quota(db: AsyncSession, reservation: tuple[str, str] | None) -
 
 
 @router.get("/rate-limit")
+@limiter.limit(settings.rate_limit)
 async def get_rate_limit_status(request: Request, db: AsyncSession = Depends(get_db)):
     """Return the daily free-translation allowance for the calling IP."""
     try:

@@ -32,31 +32,36 @@ interface SignCardProps {
 const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isPlaying, onTogglePlay }) => {
     const cardRef = useRef<HTMLDivElement>(null);
     const [isVisible, setIsVisible] = useState(false);
-    const [signData, setSignData] = useState<SignData | null>(null);
+    const [loaded, setLoaded] = useState<{ sign: string; data: SignData | null } | null>(null);
+    const isPlayingRef = useRef(isPlaying);
+    useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
 
+    // Mounted only near the viewport (or while playing): each animator is two
+    // canvases and a theme observer, and its sign data stays in the loader's
+    // bounded cache rather than in every card's state
     useEffect(() => {
         const observer = new IntersectionObserver(
             ([entry]) => {
-                if (entry.isIntersecting) {
-                    setIsVisible(true);
-                    observer.disconnect();
-                }
+                setIsVisible(entry.isIntersecting);
+                // Scrolled away: let go of the data (unless it's still playing)
+                if (!entry.isIntersecting && !isPlayingRef.current) setLoaded(null);
             },
-            { rootMargin: '150px' }
+            { rootMargin: '300px' }
         );
         if (cardRef.current) observer.observe(cardRef.current);
         return () => observer.disconnect();
     }, []);
+    const isMounted = isVisible || isPlaying;
 
-    // Auto-load data when visible
     useEffect(() => {
-        if (!isVisible) return;
+        if (!isMounted) return;
         let cancelled = false;
         loadSignData(sign).then(data => {
-            if (!cancelled) setSignData(data);
+            if (!cancelled) setLoaded({ sign, data });
         });
         return () => { cancelled = true; };
-    }, [isVisible, sign]);
+    }, [isMounted, sign]);
+    const signData = isMounted && loaded?.sign === sign ? loaded.data : null;
 
     return (
         <div
@@ -65,12 +70,17 @@ const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isP
             onClick={() => onTogglePlay(sign)}
             role="button"
             tabIndex={0}
-            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') onTogglePlay(sign); }}
+            onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();  // Space would also scroll the page
+                    onTogglePlay(sign);
+                }
+            }}
             aria-label={`${formatSignName(sign)}, ${frameCount} frames`}
             aria-pressed={isPlaying}
         >
             <div className="sbp-card__anim">
-                {isVisible ? (
+                {isMounted ? (
                     <SignAnimator
                         signData={signData}
                         isPlaying={isPlaying}

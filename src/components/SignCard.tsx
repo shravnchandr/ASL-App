@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { LEVELS } from '../constants/levels';
 import type { ASLSign } from '../types';
@@ -82,7 +82,6 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
     const [guideOpen, setGuideOpen] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [loaded, setLoaded] = useState<{ key: string; data: SignData | null } | null>(null);
-    const cancelledRef = useRef(false);
 
     const letters = sign.fingerspell_letters ?? [];
     // null for word glosses like the pronoun "I", which must not borrow the letter I
@@ -91,14 +90,15 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
     const isSingleLetter = libraryKey !== null && /^[a-z]$/.test(libraryKey);
 
     useEffect(() => {
-        cancelledRef.current = false;
+        // Per load, not a shared ref: when the sign changes, the next effect must
+        // not clear the previous load's cancellation (a late answer for the old
+        // sign would replace the new one's animation)
+        let cancelled = false;
         if (!libraryKey) return;
         loadSignData(libraryKey).then(data => {
-            if (!cancelledRef.current) {
-                setLoaded({ key: libraryKey, data });
-            }
+            if (!cancelled) setLoaded({ key: libraryKey, data });
         }).catch(() => { /* no-op */ });
-        return () => { cancelledRef.current = true; };
+        return () => { cancelled = true; };
     }, [libraryKey]);
 
     // Only data loaded for this card's own sign; never a previous sign's animation

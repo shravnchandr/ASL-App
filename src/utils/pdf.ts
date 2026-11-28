@@ -71,6 +71,9 @@ export const pdf = {
             yPos += 4;
 
             result.signs.forEach((sign, index) => {
+                // splitTextToSize measures with the current font: set the body font first
+                doc.setFontSize(10);
+                doc.setFont('helvetica', 'normal');
                 const sections = signSections(sign).map(
                     ([label, value]) => [label, doc.splitTextToSize(value, CONTENT_WIDTH - 10) as string[]] as const
                 );
@@ -78,14 +81,20 @@ export const pdf = {
                 ensureSpace(Math.min(24 + bodyHeight, PAGE_HEIGHT - 2 * MARGIN));
 
                 const cardStartY = yPos;
+                const provenance = signProvenance(sign);
+                doc.setFontSize(8);
+                doc.setFont('helvetica', 'normal');
+                const provenanceWidth = doc.getTextWidth(provenance);
                 doc.setFontSize(15);
                 doc.setFont('helvetica', 'bold');
                 doc.setTextColor(0, 0, 0);
-                doc.text(`${index + 1}. ${sign.word.toUpperCase()}`, MARGIN + 5, yPos + 10);
+                // A long word is cut short rather than running into the provenance label
+                const title = fitText(doc, `${index + 1}. ${sign.word.toUpperCase()}`, CONTENT_WIDTH - 10 - provenanceWidth - 4);
+                doc.text(title, MARGIN + 5, yPos + 10);
                 doc.setFontSize(8);
                 doc.setFont('helvetica', 'normal');
                 doc.setTextColor(102, 102, 102);
-                doc.text(signProvenance(sign), PAGE_WIDTH - MARGIN - 5, yPos + 10, { align: 'right' });
+                doc.text(provenance, PAGE_WIDTH - MARGIN - 5, yPos + 10, { align: 'right' });
 
                 let detailY = yPos + 18;
                 let spansPages = false;
@@ -154,7 +163,18 @@ export const pdf = {
     },
 };
 
+/** `text`, shortened with an ellipsis to fit `maxWidth` in the current font. */
+function fitText(doc: JsPDF, text: string, maxWidth: number): string {
+    if (doc.getTextWidth(text) <= maxWidth) return text;
+    let end = text.length;
+    while (end > 1 && doc.getTextWidth(text.slice(0, end) + '…') > maxWidth) end--;
+    return text.slice(0, end) + '…';
+}
+
 function writeLabelled(doc: JsPDF, label: string, value: string, yPos: number): number {
+    // Measured in the font it is printed in (11 pt), not whatever was set last
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'normal');
     const lines = doc.splitTextToSize(value, CONTENT_WIDTH) as string[];
     if (yPos + 8 + lines.length * LINE > PAGE_HEIGHT - MARGIN) {
         doc.addPage();

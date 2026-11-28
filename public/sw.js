@@ -43,9 +43,10 @@ const APP_SHELL = [
 // Install: cache app shell
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(APP_SHELL))
+      .then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 // Activate: clean old caches
@@ -58,9 +59,8 @@ self.addEventListener('activate', (event) => {
           .filter((k) => !keepCaches.includes(k) && !k.startsWith(MODEL_BUNDLE_PREFIX))
           .map((k) => caches.delete(k))
       )
-    )
+    ).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 // Only cache real data responses. A missing file can come back as the SPA's
@@ -349,7 +349,9 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match('/'))
+        // Nothing cached yet (first visit offline): a network error, since
+        // respondWith(undefined) would throw instead
+        .catch(async () => (await caches.match('/')) || Response.error())
     );
     return;
   }
@@ -361,7 +363,9 @@ self.addEventListener('fetch', (event) => {
         cache.match(event.request).then((cached) => {
           if (cached) return cached;
           return fetch(event.request).then((response) => {
-            if (response.ok) {
+            // Never an HTML page under a script's name (a host answering a missing
+            // old chunk with its SPA fallback); it would be cached for good
+            if (isCacheableData(response)) {
               event.waitUntil(
                 cache.put(event.request, response.clone())
                   .then(() => trimAssets(CACHE_NAME, MAX_ASSET_ENTRIES))

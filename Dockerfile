@@ -56,8 +56,9 @@ COPY python_code ./python_code
 # Copy built frontend from previous stage
 COPY --from=frontend-builder /app/frontend/dist ./dist
 
-# Create logs directory
-RUN mkdir -p logs
+# Logs, and the SQLite directory docker-compose mounts a volume on (owned by
+# appuser below, which a new volume copies)
+RUN mkdir -p logs data
 
 # Create non-root user
 RUN useradd -m -u 1000 appuser && \

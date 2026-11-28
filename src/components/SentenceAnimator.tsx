@@ -11,13 +11,22 @@ interface SentenceAnimatorProps {
     words: AnimationStep[];
 }
 
-type PlayState = 'idle' | 'loading' | 'playing' | 'paused';
+type PlayState = 'idle' | 'playing' | 'paused';
+
+const NO_DATA = new Map<string, SignData>();
 
 export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => {
-    const [signDataMap, setSignDataMap] = useState<Map<string, SignData>>(new Map());
+    // Animations together with the word list they were loaded for: a new list
+    // (another translation) shows nothing from the old one while it loads
+    const [loaded, setLoaded] = useState<{ words: AnimationStep[]; map: Map<string, SignData> } | null>(null);
+    const isLoadingWords = loaded?.words !== words;
+    const signDataMap = isLoadingWords ? NO_DATA : loaded.map;
     const [currentIndex, setCurrentIndex] = useState(0);
-    const [playState, setPlayState] = useState<PlayState>('idle');
-    const [isPlaying, setIsPlaying] = useState(false);
+    const [rawPlayState, setPlayState] = useState<PlayState>('idle');
+    const [rawIsPlaying, setIsPlaying] = useState(false);
+    // Whatever was playing belongs to the previous list until the new one is in
+    const playState: PlayState = isLoadingWords ? 'idle' : rawPlayState;
+    const isPlaying = !isLoadingWords && rawIsPlaying;
     // Bumped to rewind the animator when the sign being replayed is already the current one
     const [resetToken, setResetToken] = useState(0);
     const isMountedRef = useRef(true);
@@ -44,7 +53,12 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
                 })
             );
             if (!cancelled && isMountedRef.current) {
-                setSignDataMap(map);
+                setLoaded({ words, map });
+                // Start over on the new list, at its first sign with an animation
+                const first = words.findIndex(w => map.has(w.key));
+                setCurrentIndex(first === -1 ? 0 : first);
+                setPlayState('idle');
+                setIsPlaying(false);
             }
         }
         loadAll();
@@ -156,7 +170,11 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
             </div>
 
             <div className="sentence-animator__canvas-area">
-                {totalAvailable === 0 ? (
+                {isLoadingWords ? (
+                    <div className="sentence-animator__no-data" role="status">
+                        Loading animations…
+                    </div>
+                ) : totalAvailable === 0 ? (
                     <div className="sentence-animator__no-data">
                         No sign animations available
                     </div>

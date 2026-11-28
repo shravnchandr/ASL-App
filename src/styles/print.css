@@ -6,6 +6,18 @@
 
 @media print {
 
+    /* On screen the shell is one viewport tall and only .layout__main scrolls;
+       printed that way, everything past the first screen is cut off */
+    html,
+    body,
+    #root,
+    .layout,
+    .layout__main {
+        display: block !important;
+        height: auto !important;
+        overflow: visible !important;
+    }
+
     /* Hide app chrome and interactive-only elements */
     .layout__topbar,
     .layout__mobile-nav,

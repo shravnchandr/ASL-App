@@ -4,7 +4,7 @@ Database engine, session factory, and core utilities.
 
 import hashlib
 import hmac
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import declarative_base
 
@@ -31,6 +31,16 @@ engine = create_async_engine(
     future=True,
     **_engine_kwargs,
 )
+
+if _is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_pragmas(dbapi_connection, _record) -> None:
+        # synchronous is per connection (journal_mode=WAL persists in the file),
+        # so it is set on every pooled connection, not just the startup one
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.close()
+
 
 AsyncSessionLocal = async_sessionmaker(
     engine,
@@ -65,10 +75,9 @@ async def init_db():
 
     async with engine.begin() as conn:
         if _is_sqlite:
-            # WAL: concurrent readers + one writer; NORMAL sync is safe with WAL and faster than FULL.
-            # Both settings persist in the DB file.
+            # WAL: concurrent readers + one writer, and it persists in the DB file.
+            # synchronous=NORMAL (safe with WAL) is set per connection above.
             await conn.execute(text("PRAGMA journal_mode=WAL"))
-            await conn.execute(text("PRAGMA synchronous=NORMAL"))
         await conn.run_sync(Base.metadata.create_all)
         # create_all adds missing tables but not columns to existing ones. Inspect
         # first instead of attempting the ALTER and swallowing the error: on

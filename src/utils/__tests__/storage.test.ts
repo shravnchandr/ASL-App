@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { storage } from '../storage';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { localDay, storage } from '../storage';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -145,5 +145,39 @@ describe('storage - malformed saved data', () => {
         expect(b).toMatchObject({ timesStudied: 4, timesCorrect: 3, repetitions: 1, interval: 1 });
         expect(b.easeFactor).toBeGreaterThanOrEqual(1.3);
         expect(b.nextReview).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+});
+
+
+describe('storage - days and streaks', () => {
+    beforeEach(() => { localStorageMock.clear(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("uses the user's own calendar day, not the UTC one", () => {
+        // 11:30 pm local on 3 March; in UTC (west of Greenwich) it may already be the 4th
+        const lateEvening = new Date(2026, 2, 3, 23, 30);
+        expect(localDay(0, lateEvening)).toBe('2026-03-03');
+        expect(localDay(1, lateEvening)).toBe('2026-03-04');
+        expect(localDay(-3, lateEvening)).toBe('2026-02-28');
+    });
+
+    it('schedules reviews in local days', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(2026, 2, 3, 23, 30));
+        storage.updateSignProgress('hello', true); // first correct answer: due in 1 day
+        expect(storage.getSignProgress('hello')!.nextReview).toBe('2026-03-04');
+    });
+
+    it('a streak ends once a whole day is missed', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(2026, 2, 3, 12));
+        storage.addXP(10);
+        vi.setSystemTime(new Date(2026, 2, 4, 12));
+        expect(storage.addXP(10).streak).toBe(2);
+        vi.setSystemTime(new Date(2026, 2, 5, 20)); // next day: still alive
+        expect(storage.getLearningStats().streak).toBe(2);
+        vi.setSystemTime(new Date(2026, 2, 7, 9)); // the 6th was missed
+        expect(storage.getLearningStats().streak).toBe(0);
+        expect(storage.addXP(10).streak).toBe(1);
     });
 });

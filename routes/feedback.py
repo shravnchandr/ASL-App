@@ -68,7 +68,8 @@ async def submit_general_feedback(
 
 
 @router.get("/feedback/stats")
-async def get_stats(db: AsyncSession = Depends(get_db)):
+@limiter.limit(settings.rate_limit)
+async def get_stats(request: Request, db: AsyncSession = Depends(get_db)):
     """Return aggregate feedback statistics."""
     try:
         return await get_feedback_stats(db)

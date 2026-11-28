@@ -21,10 +21,15 @@ def _trusted_networks(spec: tuple[str, ...]) -> tuple:
 
 
 def _parse_ip(value: Optional[str]):
+    """The address, with IPv4-mapped IPv6 (::ffff:10.0.0.1, as dual-stack sockets
+    report IPv4 peers) as plain IPv4: it then matches IPv4 trusted networks, and
+    one client is one rate-limit and quota identity, not two."""
     try:
-        return ipaddress.ip_address(value.strip()) if value else None
+        ip = ipaddress.ip_address(value.strip()) if value else None
     except ValueError:
         return None
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped or ip
 
 
 _warned_untrusted_peer = False
@@ -46,7 +51,9 @@ def get_real_ip(request: Request) -> str:
     shorter than that, or an unparseable entry, falls back to the peer address.
     """
     global _warned_untrusted_peer
-    peer = (request.client.host if request.client else None) or "unknown"
+    raw_peer = (request.client.host if request.client else None) or "unknown"
+    peer_ip = _parse_ip(raw_peer)
+    peer = str(peer_ip) if peer_ip else raw_peer
     # A proxy may add its own X-Forwarded-For header instead of extending the
     # client's; read them all, in order, or only the client-supplied one is seen
     forwarded_for = ",".join(request.headers.getlist("x-forwarded-for"))
@@ -54,7 +61,6 @@ def get_real_ip(request: Request) -> str:
     if not forwarded_for or hops <= 0:
         return peer
 
-    peer_ip = _parse_ip(peer)
     networks = _trusted_networks(tuple(settings.trusted_proxy_networks))
     if peer_ip is None or not any(peer_ip in net for net in networks):
         if not _warned_untrusted_peer:

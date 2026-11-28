@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { trapFocus, handleEscapeKey } from '../../utils/accessibility';
+import { useState, useRef } from 'react';
+import { useModal } from '../../hooks/useModal';
 import './GeneralFeedbackModal.css';
 
 interface GeneralFeedbackModalProps {
@@ -31,22 +31,11 @@ export const GeneralFeedbackModal: React.FC<GeneralFeedbackModalProps> = ({
     const charCount = feedbackText.length;
     const maxChars = 2000;
     const minChars = 10;
-    const isValid = charCount >= minChars && charCount <= maxChars;
+    // Spaces don't count towards the minimum (the server rejects them too)
+    const isValid = feedbackText.trim().length >= minChars && charCount <= maxChars;
 
-    useEffect(() => {
-        if (!isOpen) return;
-
-        const cleanup = modalRef.current ? trapFocus(modalRef.current) : () => { };
-        const cleanupEscape = handleEscapeKey(onClose);
-        document.body.style.overflow = 'hidden';
-        setTimeout(() => textareaRef.current?.focus(), 100);
-
-        return () => {
-            cleanup();
-            cleanupEscape();
-            document.body.style.overflow = '';
-        };
-    }, [isOpen, onClose]);
+    // Escape and the backdrop don't close it while the feedback is being sent
+    const requestClose = useModal(isOpen, modalRef, onClose, { initialFocusRef: textareaRef, canClose: !isSubmitting });
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -71,7 +60,7 @@ export const GeneralFeedbackModal: React.FC<GeneralFeedbackModalProps> = ({
     if (!isOpen) return null;
 
     return (
-        <div className="modal-backdrop" onClick={onClose}>
+        <div className="modal-backdrop" onClick={requestClose}>
             <div
                 ref={modalRef}
                 className="modal-container general-feedback-modal"
@@ -84,7 +73,7 @@ export const GeneralFeedbackModal: React.FC<GeneralFeedbackModalProps> = ({
                     <h2 id="general-feedback-title" className="modal-title">
                         💬 Send Feedback
                     </h2>
-                    <button className="modal-close" onClick={onClose} aria-label="Close">
+                    <button className="modal-close" onClick={requestClose} aria-label="Close">
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
                             <path d="M18 6L6 18M6 6L18 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                         </svg>
@@ -154,7 +143,7 @@ export const GeneralFeedbackModal: React.FC<GeneralFeedbackModalProps> = ({
                         <p className="form-error" role="alert">{submitError}</p>
                     )}
                     <div className="modal-actions">
-                        <button type="button" className="button-secondary" onClick={onClose}>
+                        <button type="button" className="button-secondary" onClick={requestClose}>
                             Cancel
                         </button>
                         <button

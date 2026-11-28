@@ -38,11 +38,18 @@ function getOrLoadLandmarkers(): Promise<void> {
     const delegate = isWebGLAvailable() ? 'GPU' : 'CPU';
     const base = (modelAssetPath: string) => ({ baseOptions: { modelAssetPath, delegate }, runningMode: 'VIDEO' } as const);
 
-    const [pose, hands, face] = await Promise.all([
+    const results = await Promise.allSettled([
       PoseLandmarker.createFromOptions(vision, { ...base(POSE_LANDMARKER_MODEL_PATH), numPoses: 1 }),
       HandLandmarker.createFromOptions(vision, { ...base(HAND_LANDMARKER_MODEL_PATH), numHands: 2 }),
       FaceLandmarker.createFromOptions(vision, { ...base(FACE_LANDMARKER_MODEL_PATH), numFaces: 1 }),
-    ]);
+    ] as const);
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed) {
+      // Close the ones that did load (GPU/WASM memory); a retry loads all three again
+      for (const r of results) if (r.status === 'fulfilled') r.value.close();
+      throw (failed as PromiseRejectedResult).reason;
+    }
+    const [pose, hands, face] = results.map(r => (r as PromiseFulfilledResult<unknown>).value) as [PoseLandmarker, HandLandmarker, FaceLandmarker];
     _singleton.landmarkers = { pose, hands, face };
   })().catch(err => {
     _singleton.loadPromise = null; // allow retry on next mount

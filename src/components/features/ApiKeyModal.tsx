@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { trapFocus, handleEscapeKey } from '../../utils/accessibility';
+import { useState, useRef } from 'react';
+import { useModal } from '../../hooks/useModal';
 import { useApp } from '../../contexts/AppContext';
 import './ApiKeyModal.css';
 
@@ -14,19 +14,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
     const [showInstructions, setShowInstructions] = useState(false);
     const modalRef = useRef<HTMLDivElement>(null);
 
-    useEffect(() => {
-        if (!isOpen) return;
-
-        const cleanup = modalRef.current ? trapFocus(modalRef.current) : () => { };
-        const cleanupEscape = handleEscapeKey(onClose);
-        document.body.style.overflow = 'hidden';
-
-        return () => {
-            cleanup();
-            cleanupEscape();
-            document.body.style.overflow = '';
-        };
-    }, [isOpen, onClose]);
+    const requestClose = useModal(isOpen, modalRef, onClose);
 
     const handleSave = () => {
         if (apiKey.trim()) {
@@ -44,7 +32,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
     if (!isOpen) return null;
 
     return (
-        <div className="modal-backdrop" onClick={onClose}>
+        <div className="modal-backdrop" onClick={requestClose}>
             <div
                 ref={modalRef}
                 className="modal-container api-key-modal"
