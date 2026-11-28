@@ -9,6 +9,7 @@ import { getSignOfTheDay } from '../utils/signOfTheDay';
 import { share } from '../utils/share';
 import { showToast } from '../utils/toast';
 import { practiceUrl } from '../utils/practice';
+import { usePlayerPrefs } from '../hooks/usePlayerPrefs';
 import { readCachedResult } from '../utils/resultCache';
 import type { SignData } from '../types';
 import './HomePage.css';
@@ -122,6 +123,7 @@ const SignOfDayCard: React.FC = () => {
     const [isPlaying, setIsPlaying] = useState(true);
     const [currentFrame, setCurrentFrame] = useState(0);
     const navigate = useNavigate();
+    const [{ mirrored }] = usePlayerPrefs();
 
     useEffect(() => {
         let cancelled = false;
@@ -232,6 +234,7 @@ const SignOfDayCard: React.FC = () => {
                             signData={data}
                             isPlaying={isPlaying}
                             playbackSpeed={0.8}
+                            mirrored={mirrored}
                             size="large"
                             onFrameChange={handleFrameChange}
                         />
@@ -420,6 +423,7 @@ interface ReviewSignCardProps {
 }
 
 const ReviewSignCard: React.FC<ReviewSignCardProps> = ({ sign, isVerified = true }) => {
+    const [{ mirrored }] = usePlayerPrefs();
     const [data, setData] = useState<SignData | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
 
@@ -441,7 +445,7 @@ const ReviewSignCard: React.FC<ReviewSignCardProps> = ({ sign, isVerified = true
             }}
             aria-label={`${formatSignName(sign)}, ${desc}`}>
             <div className="review-card__anim">
-                <SignAnimator signData={data} isPlaying={isPlaying} playbackSpeed={1} size="small" />
+                <SignAnimator signData={data} isPlaying={isPlaying} playbackSpeed={1} size="small" mirrored={mirrored} />
             </div>
             <div className="review-card__footer">
                 <span className="review-card__name">{formatSignName(sign).toLowerCase()}</span>

@@ -26,7 +26,11 @@ vi.mock('../../services/api/translate', () => ({
     getRateLimitStatus: async () => ({ shared_key_available: false }),
 }));
 vi.mock('../../services/api/feedback', () => ({ submitFeedback: vi.fn(), submitGeneralFeedback: vi.fn() }));
-vi.mock('../SentenceAnimator', () => ({ SentenceAnimator: () => null }));
+// forwardRef like the real one: DictionaryPage passes it a ref
+vi.mock('../SentenceAnimator', async () => {
+    const { forwardRef } = await import('react');
+    return { SentenceAnimator: forwardRef(() => null) };
+});
 
 const storageMock = (() => {
     let store: Record<string, string> = {};
