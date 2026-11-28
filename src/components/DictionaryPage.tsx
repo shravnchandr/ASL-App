@@ -5,7 +5,7 @@ import { FeedbackWidget } from './FeedbackWidget';
 import { FeedbackModal } from './FeedbackModal';
 import { ActionButtons } from './features/ActionButtons';
 import { RateLimitBanner } from './features/RateLimitBanner';
-import { SentenceAnimator } from './SentenceAnimator';
+import { SentenceAnimator, type SentenceAnimatorHandle } from './SentenceAnimator';
 import { setCustomApiKey } from '../services/api/client';
 import { translateToASL } from '../services/api/translate';
 import { submitFeedback, submitGeneralFeedback } from '../services/api/feedback';
@@ -13,7 +13,7 @@ import { announceToScreenReader } from '../utils/accessibility';
 import { print } from '../utils/print';
 import { useApp } from '../contexts/AppContext';
 import { formatSignName } from '../utils/format';
-import { buildAnimationSteps, practiceKeys } from '../utils/animationSteps';
+import { buildAnimationSteps, practiceKeys, type AnimationStep } from '../utils/animationSteps';
 import { practiceUrl } from '../utils/practice';
 import { showToast } from '../utils/toast';
 import { LEVELS } from '../constants/levels';
@@ -103,6 +103,8 @@ const QUICK_TRIES = [
     'My name is Alex, nice to meet you.',
     'Can you sign slower, please?',
 ];
+
+const NO_SIGNS: ReadonlySet<number> = new Set();
 
 const TranslateLanding: React.FC<{
     isLoading: boolean;
@@ -446,6 +448,14 @@ export const DictionaryPage: React.FC = () => {
     const loadingTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
     const abortControllerRef = useRef<AbortController | null>(null);
     const [result, setResult] = useState<TranslateResponse | null>(null);
+    const sentenceAnimatorRef = useRef<SentenceAnimatorHandle>(null);
+    const [activeSignIndex, setActiveSignIndex] = useState<number | null>(null);
+    // Cards whose sign has an animation can play it in the sentence player (reported by
+    // it, with the list it loaded, so a previous result's set never applies to new cards)
+    const [playable, setPlayable] = useState<{ words: AnimationStep[]; signs: ReadonlySet<number> } | null>(null);
+    const handlePlayableSigns = useCallback(
+        (signs: ReadonlySet<number>, words: AnimationStep[]) => setPlayable({ words, signs }), [],
+    );
     // Text for the composer when "Edit phrase" leaves a result ('' = empty box)
     const [editDraft, setEditDraft] = useState('');
     const [error, setError] = useState<string | null>(null);
@@ -611,6 +621,8 @@ export const DictionaryPage: React.FC = () => {
 
     const showLanding = !result && !isLoading && !error;
     const animationSteps = useMemo(() => (result ? buildAnimationSteps(result.signs) : []), [result]);
+    const playableSigns = playable?.words === animationSteps ? playable.signs : NO_SIGNS;
+
 
     const followUps = result
         ? getFollowUpSuggestions(result.query, result.signs.map(s => s.word))
@@ -768,13 +780,25 @@ export const DictionaryPage: React.FC = () => {
                         <div className="results-left">
                             <div className="signs-list">
                                 {result.signs.map((sign, index) => (
-                                    <SignCard key={`${sign.word}-${index}`} sign={sign} index={index} totalCount={result.signs.length} />
+                                    <SignCard
+                                        key={`${sign.word}-${index}`}
+                                        sign={sign}
+                                        index={index}
+                                        totalCount={result.signs.length}
+                                        isActive={activeSignIndex === index}
+                                        onPlay={playableSigns.has(index) ? () => sentenceAnimatorRef.current?.playSign(index) : undefined}
+                                    />
                                 ))}
                             </div>
                         </div>
 
                         <div className="results-right">
-                            <SentenceAnimator words={animationSteps} />
+                            <SentenceAnimator
+                                ref={sentenceAnimatorRef}
+                                words={animationSteps}
+                                onActiveSignChange={setActiveSignIndex}
+                                onPlayableSignsChange={handlePlayableSigns}
+                            />
                         </div>
                     </div>
 

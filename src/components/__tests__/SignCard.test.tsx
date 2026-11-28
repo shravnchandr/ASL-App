@@ -35,4 +35,28 @@ describe('SignCard', () => {
         expect(container.querySelector('[data-testid="player"]')?.textContent).toBe('please');
         act(() => root.unmount());
     });
+
+    it('plays its sign in the sentence animation, and shows when it is the one playing', async () => {
+        const { SignCard } = await import('../SignCard');
+        const container = document.createElement('div');
+        const root = createRoot(container);
+        const onPlay = vi.fn();
+        const draw = (isActive: boolean, play?: () => void) => root.render(
+            <MemoryRouter><SignCard sign={sign('HELLO')} index={0} isActive={isActive} onPlay={play} /></MemoryRouter>,
+        );
+        await act(async () => { draw(false); });
+        expect(container.querySelector('button[aria-label*="sentence animation"]')).toBeNull(); // nothing to play
+
+        await act(async () => { draw(false, onPlay); });
+        const play = container.querySelector<HTMLButtonElement>('button.sign-card__anim-panel--playable')!;
+        expect(play.getAttribute('aria-label')).toBe('Play "HELLO" in the sentence animation');
+        play.click();
+        expect(onPlay).toHaveBeenCalledTimes(1);
+        expect(container.querySelector('.sign-card--active')).toBeNull();
+
+        await act(async () => { draw(true, onPlay); });
+        expect(container.querySelector('article')!.className).toContain('sign-card--active');
+        expect(container.querySelector('article')!.getAttribute('aria-current')).toBe('step');
+        act(() => root.unmount());
+    });
 });

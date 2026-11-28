@@ -239,3 +239,48 @@
         height: 32px;
     }
 }
+
+/* Speed, Loop and Mirror: small toggles under the play controls */
+.sentence-animator__options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 12px;
+}
+
+.sentence-animator__speeds {
+    display: inline-flex;
+    padding: 2px;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: 999px;
+}
+
+.sentence-animator__speeds .sentence-animator__option {
+    border: none;
+}
+
+.sentence-animator__option {
+    min-height: 28px;
+    padding: 2px 10px;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+
+.sentence-animator__option:hover {
+    color: var(--md-sys-color-primary);
+}
+
+.sentence-animator__option--on {
+    background: var(--md-sys-color-primary-container, var(--md-sys-color-surface-variant));
+    color: var(--md-sys-color-on-primary-container, var(--md-sys-color-primary));
+    border-color: transparent;
+}

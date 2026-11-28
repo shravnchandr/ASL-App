@@ -7,6 +7,8 @@ export interface AnimationStep {
     /** Chip label shown to the user. */
     label: string;
     isFingerspelled: boolean;
+    /** Index of the translated sign (its card) this step belongs to; a fingerspelled word's letters share one */
+    signIndex: number;
 }
 
 /**
@@ -35,15 +37,15 @@ export function practiceKeys(signs: ASLSign[]): string[] {
  */
 export function buildAnimationSteps(signs: ASLSign[]): AnimationStep[] {
     const steps: AnimationStep[] = [];
-    for (const sign of signs) {
+    signs.forEach((sign, signIndex) => {
         const letters = sign.is_fingerspelled ? sign.fingerspell_letters ?? [] : [];
         if (letters.length > 0) {
             for (const ch of letters) {
-                steps.push({ key: toSignKey(ch), label: ch.toUpperCase(), isFingerspelled: true });
+                steps.push({ key: toSignKey(ch), label: ch.toUpperCase(), isFingerspelled: true, signIndex });
             }
         } else {
-            steps.push({ key: toSignKey(sign.word), label: sign.word, isFingerspelled: !!sign.is_fingerspelled });
+            steps.push({ key: toSignKey(sign.word), label: sign.word, isFingerspelled: !!sign.is_fingerspelled, signIndex });
         }
-    }
+    });
     return steps;
 }

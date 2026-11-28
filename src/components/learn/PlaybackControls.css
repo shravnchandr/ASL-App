@@ -131,3 +131,12 @@
         font-size: 0.7rem;
     }
 }
+
+/* Mirror sits outside the speed group; an outline keeps it looking like a button when off */
+.playback-controls__mirror {
+    border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.playback-controls__mirror.playback-controls__speed-btn--active {
+    border-color: transparent;
+}

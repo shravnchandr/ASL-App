@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { SignAnimator } from './SignAnimator';
+import { usePlayerPrefs } from '../../hooks/usePlayerPrefs';
 import { formatSignName } from '../../utils/format';
 import type { SignData } from '../../types/index';
 import './WordToSignExercise.css';
@@ -26,6 +27,7 @@ export const WordToSignExercise: React.FC<WordToSignExerciseProps> = ({
     onAnswer,
     disabled = false,
 }) => {
+    const [prefs] = usePlayerPrefs();
     const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
     const [hasAnswered, setHasAnswered] = useState(false);
     const [playingIndex, setPlayingIndex] = useState<number | null>(null);
@@ -92,7 +94,8 @@ export const WordToSignExercise: React.FC<WordToSignExerciseProps> = ({
                             <SignAnimator
                                 signData={option.data}
                                 isPlaying={playingIndex === index}
-                                playbackSpeed={1}
+                                playbackSpeed={prefs.speed}
+                                mirrored={prefs.mirrored}
                                 size="small"
                             />
                         </div>

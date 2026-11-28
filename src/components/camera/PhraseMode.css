@@ -366,3 +366,68 @@
 .phrase-mode__diagnostics .camera-page__stats-section:first-of-type {
   margin-top: 0;
 }
+
+/* "Try signing" chips and the model's vocabulary */
+.phrase-vocab {
+  margin: 4px 0 16px;
+}
+
+.phrase-vocab__try {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 0.875rem;
+}
+
+.phrase-vocab__try-label {
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+  margin-right: 2px;
+}
+
+.phrase-vocab__chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-variant);
+  font-family: var(--md-sys-typescale-mono-font, 'Geist Mono', ui-monospace, monospace);
+  font-size: 0.8125rem;
+}
+
+.phrase-vocab__all summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.phrase-vocab__search {
+  width: 100%;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 10px;
+  background: var(--md-sys-color-surface);
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.phrase-vocab__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-family: var(--md-sys-typescale-mono-font, 'Geist Mono', ui-monospace, monospace);
+  font-size: 0.8125rem;
+  color: var(--md-sys-color-on-surface-variant);
+}

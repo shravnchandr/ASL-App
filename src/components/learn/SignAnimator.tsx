@@ -11,6 +11,8 @@ interface SignAnimatorProps {
     onFrameChange?: (frame: number) => void;
     /** Change this value to restart from frame 0 (e.g. a Replay button). */
     resetToken?: number;
+    /** As in a mirror (default): the signer's right hand is on your right. False: as seen facing the signer */
+    mirrored?: boolean;
 }
 
 const POSE_CONNECTIONS: [number, number][] = [
@@ -72,6 +74,7 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
     onAnimationEnd,
     onFrameChange,
     resetToken = 0,
+    mirrored = true,
 }) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const handCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -155,12 +158,13 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
         // Shift center down 8% to leave room for the estimated head above the bounding box
         const canvasCenterY = config.height / 2 + config.height * 0.08;
 
-        // Flip X for mirror view
+        // Flip X for the mirror view
+        const xSign = mirrored ? -1 : 1;
         return [
-            canvasCenterX - (x - dataCenterX) * scale,
+            canvasCenterX + xSign * (x - dataCenterX) * scale,
             canvasCenterY + (y - dataCenterY) * scale
         ];
-    }, [config.width, config.height]);
+    }, [config.width, config.height, mirrored]);
 
     const drawLine = useCallback((
         ctx: CanvasRenderingContext2D,
@@ -372,7 +376,7 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
         const transform = (coord: Coordinate): [number, number] | null => {
             if (!coord) return null;
             return [
-                canvasCenter - (coord[0] - dataCenterX) * scale, // mirror X
+                canvasCenter + (mirrored ? -1 : 1) * (coord[0] - dataCenterX) * scale,
                 canvasCenter + (coord[1] - dataCenterY) * scale,
             ];
         };
@@ -412,7 +416,7 @@ export const SignAnimator: React.FC<SignAnimatorProps> = ({
         ctx.font = 'bold 9px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(label, size / 2, size - 4);
-    }, [handZoomSize, isDarkMode]);
+    }, [handZoomSize, isDarkMode, mirrored]);
 
     const renderFrame = useCallback((frame: SignFrame) => {
         const canvas = canvasRef.current;

@@ -17,7 +17,7 @@ vi.mock('../../utils/signDataLoader', () => ({
     }),
 }));
 
-const steps = (...keys: string[]): AnimationStep[] => keys.map(key => ({ key, label: key, isFingerspelled: false }));
+const steps = (...keys: string[]): AnimationStep[] => keys.map((key, signIndex) => ({ key, label: key, isFingerspelled: false, signIndex }));
 let root: Root | undefined;
 
 afterEach(async () => {

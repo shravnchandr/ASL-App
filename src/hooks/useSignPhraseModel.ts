@@ -14,6 +14,8 @@ export interface UseSignPhraseModelResult {
   isLoading: boolean;
   error: string | null;
   contractVersion: PhraseContractVersion | null;
+  /** The bundle's vocabulary (null until it has loaded) */
+  labels: string[] | null;
 }
 
 /**
@@ -157,5 +159,6 @@ export function useSignPhraseModel(bundleId: PhraseBundleId = DEFAULT_PHRASE_BUN
     isLoading: !bundle.session && !isSettled,
     error: isSettled ? settled.error : null,
     contractVersion: bundle.contractVersion,
+    labels: bundle.labels,
   };
 }
