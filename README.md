@@ -51,7 +51,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 ### Prerequisites
 
-- Node.js 20+, Python 3.11+
+- Node.js 22+, Python 3.11+
 - [Google Gemini API key](https://aistudio.google.com/apikey) (free tier available)
 
 ### Local Development
