@@ -26,7 +26,7 @@ Initial load (gzipped): ~222 kB (Admin, Learn & Camera lazy loaded)
 - **Terser minification** — console removal in production builds
 - **PWA** — Service Worker with cache-first for sign data and ML models, stale-while-revalidate for app shell, network-only for API calls
 - **Rate limiting** — 100 requests/minute per IP in production (10/minute in development)
-- **Gemini context caching** — ~73% reduction on grammar agent input token cost (see [caching.md](caching.md))
+- **Gemini context caching** — optional, off by default (`ENABLE_GRAMMAR_CACHE`; see [caching.md](caching.md))
 - **Dual-layer translation caching** — Redis + in-memory LRU fallback
 - **Health check** — `/health` endpoint used by Docker and host health checks
 

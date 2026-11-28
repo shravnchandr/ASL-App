@@ -278,7 +278,7 @@ class TestGrammarCacheRecovery:
             return "cachedContents/new"
 
         monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", fake_create)
-        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="test-model")
+        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="test-model", use_grammar_cache=True)
         created.clear()
         graph._grammar_cache_name = "cachedContents/old"
         return graph, created
@@ -328,7 +328,7 @@ class TestClientLifecycle:
 
         monkeypatch.setattr(pipeline, "_make_client", make)
         monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", lambda self: None)
-        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m")
+        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m", use_grammar_cache=True)
 
         graph.invoke({"english_input": "hello"}, api_key="user-key")
         user_client = next(c for c in made if c.api_key == "user-key")
@@ -437,7 +437,7 @@ class TestGrammarCacheUpkeep:
             return None if len(attempts) == 1 else "cachedContents/later"
 
         monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", create)
-        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m")
+        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m", use_grammar_cache=True)
         assert graph._grammar_cache_name is None
         graph._retry_grammar_cache_if_due()
         assert len(attempts) == 1  # still cooling down
@@ -445,6 +445,36 @@ class TestGrammarCacheUpkeep:
         graph._retry_grammar_cache_if_due()
         assert graph._grammar_cache_name == "cachedContents/later"
         assert graph._grammar_cache_retry_at is None
+
+    def test_off_by_default_never_creates_a_cache(self, monkeypatch):
+        """An explicit cache is billed per hour; without opting in, none is made,
+        not at startup and not by the retry path."""
+        created = []
+        monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", lambda self: created.append(1))
+        client = FakeClient([
+            {"should_reorder": False, "asl_gloss_order": "HELLO"},
+            {"signs": [_sign("HELLO")], "note": "n"},
+        ])
+        monkeypatch.setattr(pipeline, "_make_client", lambda api_key=None: client)
+        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m")
+        graph.invoke({"english_input": "hello"})
+        assert created == []
+        assert client.configs[0].cached_content is None
+        assert client.configs[0].system_instruction  # inline prompt
+
+    def test_close_deletes_the_cache(self, monkeypatch):
+        deleted = []
+        client = SimpleNamespace(
+            caches=SimpleNamespace(delete=lambda name: deleted.append(name)),
+        )
+        monkeypatch.setattr(pipeline, "_make_client", lambda api_key=None: client)
+        monkeypatch.setattr(pipeline, "_close_client", lambda c: None)
+        monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", lambda self: "cachedContents/x")
+        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m", use_grammar_cache=True)
+        graph.close()
+        assert deleted == ["cachedContents/x"]
+        graph.close()  # a second close doesn't delete again
+        assert deleted == ["cachedContents/x"]
 
 
 class TestSmallPipelineFixes:

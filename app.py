@@ -44,6 +44,7 @@ async def lifespan(app: FastAPI):
         build_asl_graph,
         settings.shared_api_key or settings.google_api_key or None, settings.model_name,
         time_budget_s=settings.translate_timeout_seconds,
+        use_grammar_cache=settings.enable_grammar_cache,
     )
     app_logger.info(f"ASL pipeline initialized (model={settings.model_name})")
     yield
@@ -52,7 +53,8 @@ async def lifespan(app: FastAPI):
     if _pending_analytics:
         await asyncio.wait(list(_pending_analytics), timeout=5)
     await asyncio.gather(retention_task, return_exceptions=True)
-    app.state.asl_graph.close()
+    # Deleting the grammar cache is a blocking Gemini call
+    await asyncio.to_thread(app.state.asl_graph.close)
     await close_redis()
     await engine.dispose()
     app_logger.info("Shutting down application")

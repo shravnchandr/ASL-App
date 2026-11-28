@@ -503,7 +503,7 @@ class ASLPipeline:
 
     def __init__(
         self, default_api_key: Optional[str] = None, model_name: str = MODEL_NAME,
-        time_budget_s: Optional[float] = None,
+        time_budget_s: Optional[float] = None, use_grammar_cache: bool = False,
     ) -> None:
         # Store the startup API key so cache is skipped for custom user keys (different key).
         # Callers pass it explicitly (app.py reads it from Settings, which loads .env);
@@ -518,8 +518,12 @@ class ASLPipeline:
         # When creating the cache failed, the next attempt is due at this time
         # (time.monotonic()); without it one failure meant no cache until a restart
         self._grammar_cache_retry_at: Optional[float] = None
+        # Off by default (ENABLE_GRAMMAR_CACHE): the prompt is ~1.4k tokens, Gemini 2.5
+        # already discounts repeated prefixes implicitly, and an explicit cache is
+        # billed per hour it exists, so at low traffic it costs more than it saves
+        # (and free-tier keys may not be allowed to create one at all)
         self._grammar_cache_name: Optional[str] = (
-            self._create_grammar_cache_or_schedule() if self._init_api_key else None
+            self._create_grammar_cache_or_schedule() if use_grammar_cache and self._init_api_key else None
         )
         self._stats_lock = threading.Lock()
         self._stats = _PipelineStats()
@@ -543,6 +547,16 @@ class ASLPipeline:
             _close_client(client)
 
     def close(self) -> None:
+        """Delete this process's grammar cache (it is billed until it expires), then
+        close the shared client. Blocking: call it from a worker thread."""
+        with self._cache_lock:
+            name, self._grammar_cache_name = self._grammar_cache_name, None
+            self._grammar_cache_retry_at = None
+        if name:
+            try:
+                self._get_server_client().caches.delete(name=name)
+            except Exception as e:
+                print(f"{Fore.YELLOW}  Could not delete grammar cache {name}: {e}{Style.RESET_ALL}")
         with self._client_lock:
             if self._server_client is not None:
                 _close_client(self._server_client)
@@ -744,6 +758,7 @@ class ASLPipeline:
 
 def build_asl_graph(
     default_api_key: Optional[str] = None, model_name: str = MODEL_NAME, time_budget_s: Optional[float] = None,
+    use_grammar_cache: bool = False,
 ) -> ASLPipeline:
     """Return a new ASLPipeline instance."""
-    return ASLPipeline(default_api_key, model_name, time_budget_s)
+    return ASLPipeline(default_api_key, model_name, time_budget_s, use_grammar_cache)

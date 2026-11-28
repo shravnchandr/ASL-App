@@ -3,7 +3,7 @@
 ## Access
 
 - URL: `/admin` (or append `?admin=true` to any URL)
-- Password: set via `ADMIN_PASSWORD` environment variable (default in development: `admin123`)
+- Password: set via the `ADMIN_PASSWORD` environment variable. There is no default: without it `/admin` answers 503 (docker-compose sets `admin123` for local development)
 
 ---
 
