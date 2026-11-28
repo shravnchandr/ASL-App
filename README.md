@@ -27,7 +27,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 **Deterministic Fingerspelling** — Proper nouns are detected through a 3-layer pipeline (Grammar Agent gloss conventions → KB context injection → Python post-processing), not LLM output. Multi-word proper nouns like "New York City" collapse into a single fingerspelled token with a letter-by-letter breakdown on the sign card.
 
-**100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators; tap a sign card's preview to play that sign, and the card being played is highlighted. Every player shares one saved speed (0.5×, 0.75×, 1×) and a Mirror setting (as in a mirror, or as seen facing the signer), and the sentence player can loop. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click; a word that isn't in the library offers to translate it with AI instead.
+**100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators; tap a sign card's preview to play that sign, and the card being played is highlighted. Every player shares one saved speed (0.5×, 0.75×, 1×) and a Mirror setting (as in a mirror, or as seen facing the signer), and the sentence player can loop. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click; search understands same-meaning words (mom → mother, restroom → bathroom), word endings, typos and group names such as "months" or "feelings", shows related signs separately (dad → family), and a word that isn't in the library offers to translate it with AI instead.
 
 **SM-2 Spaced Repetition** — The learning module schedules signs for review using the SM-2 algorithm (ease factor, interval, repetitions). Ten progressive levels unlock at 80% mastery, with three exercise types: pick the word for a sign, pick the sign for a word, and free recall. Sessions auto-save to localStorage so you can resume mid-session after navigating away — the level card shows "Resume session" when an incomplete session exists.
 
@@ -146,7 +146,7 @@ Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), wh
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (224 frontend tests), pytest (158 backend tests) |
+| Testing | Vitest (248 frontend tests), pytest (158 backend tests) |
 
 ---
 

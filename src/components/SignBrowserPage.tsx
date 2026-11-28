@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useCallback, useRef, memo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { SignAnimator } from './learn/SignAnimator';
 import { formatSignName } from '../utils/format';
 import type { SignData, SignMetadata, SignMetadataEntry } from '../types';
 import { loadSignData } from '../utils/signDataLoader';
 import { SEARCH_SHORTCUT } from '../utils/shortcut';
+import { reasonLabel, searchSigns } from '../utils/signSearch';
 import { PLAYER_SPEEDS, usePlayerPrefs } from '../hooks/usePlayerPrefs';
 import './SignBrowserPage.css';
 
@@ -30,9 +31,11 @@ interface SignCardProps {
     isVerified: boolean;
     isPlaying: boolean;
     onTogglePlay: (sign: string) => void;
+    /** Why a search found it, when that isn't its name ("matches “restroom”") */
+    note?: string | null;
 }
 
-const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isPlaying, onTogglePlay }) => {
+const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isPlaying, onTogglePlay, note }) => {
     const [prefs] = usePlayerPrefs();
     const cardRef = useRef<HTMLDivElement>(null);
     const [isVisible, setIsVisible] = useState(false);
@@ -103,6 +106,7 @@ const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isP
                 <span className="sbp-card__name">{formatSignName(sign)}</span>
                 <span className="sbp-card__frames">{frameCount} frames</span>
             </div>
+            {note && <div className="sbp-card__note">{note}</div>}
         </div>
     );
 });
@@ -176,20 +180,28 @@ export const SignBrowserPage: React.FC = () => {
         setPlayingSign(prev => prev === sign ? null : sign);
     }, []);
 
-    const filteredSigns = allSigns.filter(sign => {
-        if (searchQuery) {
-            const q = searchQuery.toLowerCase();
-            if (!sign.toLowerCase().includes(q) && !formatSignName(sign).toLowerCase().includes(q)) return false;
-        }
+    const inFilter = (sign: string) => {
         if (filter === 'all') return true;
         if (filter === 'greetings') return GREETINGS_SIGNS.has(sign);
         if (filter === 'family') return FAMILY_SIGNS.has(sign);
         if (filter === 'verified') return signMetadata[sign]?.source !== 'ai_generated';
         return signMetadata[sign]?.category === filter;
-    });
+    };
 
-    // Group by first letter
-    const ordered = sortDescending ? [...filteredSigns].reverse() : filteredSigns;
+    // Searching: names, same-meaning words, inflections, group names and typos,
+    // ranked best first (src/utils/signSearch.ts)
+    const query = searchQuery.trim();
+    const search = useMemo(
+        () => searchSigns(searchQuery, allSigns, sign => signMetadata[sign]?.category),
+        [searchQuery, allSigns, signMetadata],
+    );
+    const hits = query ? search.hits.filter(h => inFilter(h.sign)) : [];
+    // Matches the active tab hides: offered as a link, not a dead end
+    const hiddenByFilter = query && hits.length === 0 ? search.hits.length : 0;
+    const filteredSigns = query ? hits.map(h => h.sign) : allSigns.filter(inFilter);
+
+    // Group by first letter (browsing only; a search is one ranked list)
+    const ordered = query ? [] : sortDescending ? [...filteredSigns].reverse() : filteredSigns;
     const grouped = ordered.reduce<Record<string, string[]>>((acc, sign) => {
         const letter = sign[0].toUpperCase();
         if (!acc[letter]) acc[letter] = [];
@@ -276,7 +288,7 @@ export const SignBrowserPage: React.FC = () => {
 
                 {/* Sort row */}
                 <div className="sbp__sort-row">
-                    <span className="sbp__result-count">{filteredSigns.length} signs</span>
+                    <span className="sbp__result-count">{filteredSigns.length} {filteredSigns.length === 1 ? 'sign' : 'signs'}</span>
                     {/* One playback setting for the whole grid (shared with the other players) */}
                     <div className="sbp__play-opts">
                         <div className="sbp__play-speeds" role="group" aria-label="Playback speed">
@@ -302,33 +314,77 @@ export const SignBrowserPage: React.FC = () => {
                             Mirror
                         </button>
                     </div>
-                    <button
-                        className="sbp__sort-btn"
-                        onClick={() => setSortDescending(d => !d)}
-                        aria-label={`Sort ${sortDescending ? 'A to Z' : 'Z to A'}`}
-                    >
-                        Sort: {sortDescending ? 'Z–A' : 'A–Z'} <span aria-hidden="true">⇅</span>
-                    </button>
+                    {query ? (
+                        <span className="sbp__sort-btn sbp__sort-btn--static">Best match first</span>
+                    ) : (
+                        <button
+                            className="sbp__sort-btn"
+                            onClick={() => setSortDescending(d => !d)}
+                            aria-label={`Sort ${sortDescending ? 'A to Z' : 'Z to A'}`}
+                        >
+                            Sort: {sortDescending ? 'Z–A' : 'A–Z'} <span aria-hidden="true">⇅</span>
+                        </button>
+                    )}
                 </div>
 
                 {/* Grid area */}
                 {isLoading ? (
                     <div className="sbp__loading">Loading signs…</div>
+                ) : hiddenByFilter > 0 ? (
+                    <div className="sbp__empty">
+                        No matches for "{query}" in {CATEGORY_LABELS[filter]}.
+                        <button className="sbp__translate-cta" onClick={() => setFilter('all')}>
+                            Show {hiddenByFilter} {hiddenByFilter === 1 ? 'match' : 'matches'} in all signs
+                        </button>
+                    </div>
                 ) : filteredSigns.length === 0 ? (
                     <div className="sbp__empty">
-                        No signs found{searchQuery.trim() ? ` for "${searchQuery.trim()}"` : ''}.
-                        {searchQuery.trim() && (
+                        No signs found{query ? ` for "${query}"` : ''}.
+                        {query && search.related.length > 0 && (
+                            <div className="sbp__related">
+                                <div className="sbp__related-label">Related in the library</div>
+                                <div className="sbp__grid sbp__grid--related">
+                                    {search.related.map(sign => (
+                                        <BrowserSignCard
+                                            key={sign}
+                                            sign={sign}
+                                            frameCount={signMetadata[sign]?.frame_count ?? 0}
+                                            isVerified={signMetadata[sign]?.source !== 'ai_generated'}
+                                            isPlaying={playingSign === sign}
+                                            onTogglePlay={handleTogglePlay}
+                                        />
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                        {query && (
                             <>
                                 {/* The library has 100 signs; anything else can still be translated */}
                                 <button
                                     className="sbp__translate-cta"
-                                    onClick={() => navigate(`/translate?q=${encodeURIComponent(searchQuery.trim())}`)}
+                                    onClick={() => navigate(`/translate?q=${encodeURIComponent(query)}`)}
                                 >
-                                    Translate “{searchQuery.trim()}” with AI →
+                                    Translate “{query}” with AI →
                                 </button>
                                 <button className="sbp__clear-link" onClick={() => setSearchQuery('')}>Clear search</button>
                             </>
                         )}
+                    </div>
+                ) : query ? (
+                    <div className="sbp__sections">
+                        <div className="sbp__grid" aria-label={`Results for ${query}`}>
+                            {hits.map(({ sign, reason }) => (
+                                <BrowserSignCard
+                                    key={sign}
+                                    sign={sign}
+                                    frameCount={signMetadata[sign]?.frame_count ?? 0}
+                                    isVerified={signMetadata[sign]?.source !== 'ai_generated'}
+                                    isPlaying={playingSign === sign}
+                                    onTogglePlay={handleTogglePlay}
+                                    note={reasonLabel(reason)}
+                                />
+                            ))}
+                        </div>
                     </div>
                 ) : (
                     <div className="sbp__sections">
@@ -336,7 +392,7 @@ export const SignBrowserPage: React.FC = () => {
                             <div key={letter} id={`sbp-section-${letter}`} className="sbp__section">
                                 <div className="sbp__section-header">
                                     <span className="sbp__section-letter">{letter}</span>
-                                    <span className="sbp__section-count">{grouped[letter].length} signs</span>
+                                    <span className="sbp__section-count">{grouped[letter].length} {grouped[letter].length === 1 ? 'sign' : 'signs'}</span>
                                 </div>
                                 <div className="sbp__grid">
                                     {grouped[letter].map(sign => (
