@@ -35,15 +35,7 @@ class TestTranslationEndpoint:
         response = await client.post("/api/translate", json={"text": ""})
         assert response.status_code == 422  # Validation error
 
-    @pytest.mark.asyncio
-    @pytest.mark.skip(
-        reason="Translation test requires mocking app.state.asl_graph which is complex - tested manually"
-    )
-    async def test_translate_success(
-        self, client: AsyncClient, mock_translation_result
-    ):
-        """Test successful translation - skipped as requires complex mocking"""
-        pass
+    # Successful translation is covered in tests/test_security.py::TestTranslate
 
 
 class TestFeedbackEndpoint:
@@ -102,3 +94,33 @@ class TestRateLimiting:
         for _ in range(3):
             response = await client.get("/health")
             assert response.status_code == 200
+
+
+class TestInputValidation:
+    """Whitespace is not content: it must not reach Gemini, use quota or count as feedback."""
+
+    async def test_whitespace_only_translation_is_rejected(self, client):
+        assert (await client.post("/api/translate", json={"text": "    "})).status_code == 422
+
+    async def test_whitespace_padded_general_feedback_needs_ten_real_characters(self, client):
+        r = await client.post("/api/feedback/general", json={"category": "bug", "feedback_text": "  short    "})
+        assert r.status_code == 422
+
+    async def test_email_must_look_like_an_address(self, client):
+        r = await client.post(
+            "/api/feedback/general",
+            json={"category": "bug", "feedback_text": "The camera froze on me", "email": "not-an-email"},
+        )
+        assert r.status_code == 422
+
+
+async def test_admin_feedback_timestamps_carry_utc_offset(client, monkeypatch):
+    from config import get_settings
+    import auth
+
+    monkeypatch.setattr(get_settings(), "admin_password", "pw")
+    auth._failed_attempts.clear()
+    await client.post("/api/feedback/general", json={"category": "bug", "feedback_text": "The camera froze on me"})
+    r = await client.get("/api/admin/feedback", headers={"X-Admin-Password": "pw"})
+    stamp = r.json()["items"][0]["timestamp"]
+    assert stamp.endswith("+00:00")

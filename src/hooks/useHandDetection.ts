@@ -19,13 +19,16 @@ export interface UseHandDetectionResult {
 
 // Pin to specific version to prevent breaking changes
 const MEDIAPIPE_VERSION = '0.10.32';
-const HAND_LANDMARKER_WASM_PATH = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
-const HAND_LANDMARKER_MODEL_PATH = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+export const MEDIAPIPE_WASM_PATH = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
+export const HAND_LANDMARKER_MODEL_PATH = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
-const isWebGLAvailable = (): boolean => {
+export const isWebGLAvailable = (): boolean => {
   try {
     const canvas = document.createElement('canvas');
-    return !!(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    // Release the probe now: browsers allow only a few live WebGL contexts
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return !!gl;
   } catch {
     return false;
   }
@@ -42,7 +45,7 @@ function getOrLoadHandLandmarker(): Promise<void> {
   if (_singleton.loadPromise) return _singleton.loadPromise;
 
   _singleton.loadPromise = (async () => {
-    const vision = await FilesetResolver.forVisionTasks(HAND_LANDMARKER_WASM_PATH);
+    const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_PATH);
     const useGPU = isWebGLAvailable();
     const landmarker = await HandLandmarker.createFromOptions(vision, {
       baseOptions: {
@@ -97,6 +100,8 @@ export function useHandDetection(): UseHandDetectionResult {
 
   const processFrame = useCallback((video: HTMLVideoElement) => {
     if (!_singleton.landmarker) return;
+    // No frame yet (camera starting, or between streams): MediaPipe throws on it
+    if (video.readyState < 2 || video.videoWidth === 0) return;
 
     try {
       const startTimeMs = performance.now();
@@ -111,14 +116,8 @@ export function useHandDetection(): UseHandDetectionResult {
         }));
         setLandmarks(converted);
 
-        if (results.landmarks && results.landmarks.length > 0) {
-          const normalized: NormalizedLandmark[] = results.landmarks[0].map((lm) => ({
-            x: lm.x,
-            y: lm.y,
-            z: lm.z,
-          }));
-          setNormalizedLandmarks(normalized);
-        }
+        // Always this frame's (or none): the overlay must not keep the last frame's points
+        setNormalizedLandmarks(results.landmarks?.[0]?.map((lm) => ({ x: lm.x, y: lm.y, z: lm.z })) ?? null);
 
         setIsHandDetected(true);
       } else {

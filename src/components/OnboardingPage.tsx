@@ -10,7 +10,7 @@ const STEPS = [
     {
         label: 'Learn',
         title: 'Practice in short sessions.',
-        text: 'Levels mix recognition, recall, word-to-sign choices, and camera practice so reviews stay varied.',
+        text: 'Levels mix recognition, recall and word-to-sign choices so reviews stay varied.',
     },
     {
         label: 'Camera',

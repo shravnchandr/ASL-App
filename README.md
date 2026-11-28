@@ -7,17 +7,15 @@ A production-ready web app for learning American Sign Language — AI-powered si
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9+-blue)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Live App:** [https://asl-guide.onrender.com](https://asl-guide.onrender.com)
-
 > **Note:** This is a study tool that generates AI-powered text descriptions. Always verify signs with video tutorials and practice with fluent signers for accurate learning.
 
-![Home page showing Sign of the Day, lesson plan, and streak card](screenshots/Home_Page.png)
+![Home page showing Sign of the Day, lesson plan, and streak card](docs/screenshots/Home_Page.png)
 
 ---
 
 ## What it does
 
-Type any English phrase and get a complete ASL breakdown: grammar-reordered gloss, plain-English signing instructions, animated demonstrations, and links to video resources. Browse the full sign library at `/dictionary` — 100 verified signs with category filters, A–Z sidebar, and live animation previews. A built-in learning module with spaced repetition and live camera recognition round out the app. Try it with the shared API key — no setup required.
+Type any English phrase and get a complete ASL breakdown: grammar-reordered gloss, plain-English signing instructions, animated demonstrations, and links to video resources. Browse the full sign library at `/dictionary` — 100 verified signs with category filters, A–Z sidebar, and live animation previews. A built-in learning module with spaced repetition and live camera recognition round out the app. The app is not hosted at the moment: run it locally with your own Gemini API key (see Quick Start), or host it yourself (see Hosting on Cloud Run).
 
 ---
 
@@ -31,11 +29,13 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 **100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click.
 
-**SM-2 Spaced Repetition** — The learning module schedules signs for review using the SM-2 algorithm (ease factor, interval, repetitions). Ten progressive levels unlock at 80% mastery, with four exercise types ranging from multiple-choice to free recall and live camera practice. Sessions auto-save to localStorage so you can resume mid-session after navigating away — the level card shows "Resume session" when an incomplete session exists.
+**SM-2 Spaced Repetition** — The learning module schedules signs for review using the SM-2 algorithm (ease factor, interval, repetitions). Ten progressive levels unlock at 80% mastery, with three exercise types: pick the word for a sign, pick the sign for a word, and free recall. Sessions auto-save to localStorage so you can resume mid-session after navigating away — the level card shows "Resume session" when an incomplete session exists.
 
-**Live Camera Recognition** — A TensorFlow.js classifier (95.5% accuracy, 36 classes: A–Z + 0–9) runs entirely in-browser via MediaPipe Hands (Tasks Vision API v0.10.32). Hold a sign for 1 second to add it to a spelled word — no server round-trip.
+**Live Camera Recognition** — A TensorFlow.js classifier (36 classes: A–Z + 0–9; accuracy to be re-measured on held-out signers) runs entirely in-browser via MediaPipe Hands (Tasks Vision API v0.10.32). Hold a sign for 1 second to add it to a spelled word — no server round-trip.
 
-**Production Infrastructure** — Gemini context caching reduces grammar prompt token costs by ~73%. Dual-layer caching (Redis + in-memory LRU) handles repeat translations. PWA with Service Worker for offline use. Rate limiting, security headers, and privacy-preserving analytics with IP hashing.
+**Phrase Mode (experimental)** — The camera page's Phrases switch reads continuous signing: MediaPipe pose, hand and face landmarks feed a 250-sign CTC model running in the browser with ONNX Runtime Web. Each sign is shown with the model's score and runners-up, and low scores are marked "Not sure". Two models can be compared from a Model control (the default `phrases05` and the newer `phrases07`). This is an early research model trained on stitched single-sign clips and is not yet validated on real signing; attempts can be saved as landmark-only JSON (never video) for evaluation.
+
+**Production Infrastructure** — Optional Gemini context caching for the grammar prompt (off by default; see docs/caching.md). Dual-layer caching (Redis + in-memory LRU) handles repeat translations. PWA with Service Worker: the app shell, sign data and, after one online visit to each camera mode, the recognition models work offline (translation always needs the network). Rate limiting, security headers, and privacy-preserving analytics with IP hashing.
 
 ---
 
@@ -43,7 +43,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 | Home | Translate | Learn | Camera |
 |:---:|:---:|:---:|:---:|
-| <img src="screenshots/Home_Page.png" width="220" alt="Home page with Sign of the Day, lesson plan, and streak"> | <img src="screenshots/Translation_Results.gif" width="220" alt="Translate results showing ASL gloss order, verified sign cards, and sentence animation"> | <img src="screenshots/Learn_Page.gif" width="220" alt="Sign-to-word exercise with animated sign playing and multiple choice answers"> | <img src="screenshots/Camera_Page.png" width="220" alt="Live camera recognizing the letter O with MediaPipe landmark overlay"> |
+| <img src="docs/screenshots/Home_Page.png" width="220" alt="Home page with Sign of the Day, lesson plan, and streak"> | <img src="docs/screenshots/Translation_Results.gif" width="220" alt="Translate results showing ASL gloss order, verified sign cards, and sentence animation"> | <img src="docs/screenshots/Learn_Page.gif" width="220" alt="Sign-to-word exercise with animated sign playing and multiple choice answers"> | <img src="docs/screenshots/Camera_Page.png" width="220" alt="Live camera recognizing the letter O with MediaPipe landmark overlay"> |
 
 ---
 
@@ -52,14 +52,14 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 ### Prerequisites
 
 - Node.js 20+, Python 3.11+
-- [Google Gemini API key](https://makersuite.google.com/app/apikey) (free tier available)
+- [Google Gemini API key](https://aistudio.google.com/apikey) (free tier available)
 
 ### Local Development
 
 ```bash
 # Install dependencies
 npm install
-pip install -r requirements.txt
+pip install -r requirements.txt   # or: uv sync (also installs the test tools)
 
 # Configure environment
 cp .env.example .env
@@ -78,12 +78,6 @@ npm run dev            # http://localhost:5173
 
 Open http://localhost:5173.
 
-### Deploy to Render.com
-
-Push to GitHub → connect repo as a Render Blueprint → set `GOOGLE_API_KEY` → deploy. Live in 5–10 minutes with automatic HTTPS and PR previews.
-
-See [GEMINI.md](./GEMINI.md) for API setup details.
-
 ### Docker
 
 ```bash
@@ -91,6 +85,54 @@ docker-compose up
 # or
 docker build -t asl-guide . && docker run -p 8000:8000 -e GOOGLE_API_KEY=your_key asl-guide
 ```
+
+### Hosting on Cloud Run (free tier)
+
+The planned setup is Google Cloud Run for the app and a free Neon Postgres database. Cloud Run scales to zero and has a monthly free allowance (2 million requests, 180,000 vCPU-seconds); Neon's free plan holds 0.5 GB and sleeps when idle. The app's data is small: feedback, 90 days of analytics, and the daily free-translation counter.
+
+A database outside the container is required: Cloud Run starts fresh containers, so with SQLite the daily translation limit would reset every time.
+
+**1. Database (Neon).** Create a project in the region nearest your Cloud Run region and copy the **direct** connection string (the host without `-pooler`). Paste it as given: the app converts Neon's `sslmode`/`channel_binding` parameters for its driver. Check it:
+
+```bash
+DATABASE_URL='postgresql://...' uv run python scripts/check_database.py
+```
+
+This creates the tables, runs every query the app makes, and removes its own test rows.
+
+**2. Google Cloud, one time.** A project with billing enabled is needed even for the free tier; set a budget alert.
+
+```bash
+gcloud config set project PROJECT_ID
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com secretmanager.googleapis.com
+
+printf '%s' 'GEMINI_KEY'         | gcloud secrets create google-api-key --data-file=-
+printf '%s' 'NEON_URL'           | gcloud secrets create database-url   --data-file=-
+printf '%s' 'ADMIN_PASSWORD'     | gcloud secrets create admin-password --data-file=-
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets create ip-hash-salt  --data-file=-
+
+# Let the service read them (Cloud Run runs as the default compute service account)
+PROJECT_NUMBER=$(gcloud projects describe PROJECT_ID --format='value(projectNumber)')
+gcloud projects add-iam-policy-binding PROJECT_ID \
+  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --role=roles/secretmanager.secretAccessor
+```
+
+**3. Deploy** (also for every later update):
+
+```bash
+PROJECT_ID=PROJECT_ID scripts/deploy-cloudrun.sh
+```
+
+It builds the Dockerfile with Cloud Build and runs at most one container (the per-minute rate limit, admin lockout and translation cache are kept in memory).
+
+**4. Check after the first deploy.**
+- `https://<service-url>/health` responds.
+- The logs (`gcloud run services logs read asl-app --region us-central1`) do **not** show `Ignoring X-Forwarded-For from untrusted peer`. If they do, every visitor shares one rate limit and one daily quota: add the address it names to `TRUSTED_PROXY_NETWORKS` in the script.
+- Translate once on Wi-Fi and once on mobile data: `/api/rate-limit` should count each separately.
+
+Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), whose free storage is 0.5 GB: delete old images there now and then.
 
 ---
 
@@ -100,11 +142,11 @@ docker build -t asl-guide . && docker run -p 8000:8000 -e GOOGLE_API_KEY=your_ke
 |-------|-------------|
 | Frontend | React 18.3, TypeScript 5.9, Vite 7, custom Calm design system |
 | Backend | FastAPI, Python 3.11+, Google Gemini 2.5 Flash |
-| Browser ML | TensorFlow.js, MediaPipe Hands (Tasks Vision API) |
+| Browser ML | TensorFlow.js, MediaPipe Tasks Vision (hands, pose, face), ONNX Runtime Web |
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
-| Deployment | Docker, Render.com, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (19 frontend tests), pytest (28 backend tests) |
+| Deployment | Docker, PWA (Service Worker + Web Manifest) |
+| Testing | Vitest (162 frontend tests), pytest (114 backend tests) |
 
 ---
 
@@ -141,6 +183,7 @@ MIT — see [LICENSE](LICENSE)
 
 - **Bill Vicars / Lifeprint (ASLU)** — ASL education reference used for the verified sign knowledge base
 - **Google Gemini** — AI-powered translation pipeline
+- **Phrase-model training data** — [PopSign ASL v1.0](https://signdata.cc.gatech.edu/view/datasets/popsign_v1_0/) (Starner et al., 2023, Georgia Tech and Deaf Professional Arts Network; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), Google's [ASL Signs](https://www.kaggle.com/competitions/asl-signs/data) and [WLASL](https://dxli94.github.io/WLASL/) (Li et al., 2020). The data was processed into landmarks and the model is not endorsed by the dataset creators; full credits and changes are in [ATTRIBUTION.md](public/models/sign-phrases/ATTRIBUTION.md)
 - **Custom Calm design system** — warm off-white, ocean accent, inspired by Apple Translate / Linear / Notion
 - **FastAPI & React** — Core frameworks
 

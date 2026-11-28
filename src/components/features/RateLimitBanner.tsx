@@ -5,31 +5,25 @@ import './RateLimitBanner.css';
 
 interface RateLimitBannerProps {
     customApiKey: string | null;
+    /** Bump after each translation attempt so the remaining count stays current. */
+    refreshKey?: number;
 }
 
-export function RateLimitBanner({ customApiKey }: RateLimitBannerProps) {
+export function RateLimitBanner({ customApiKey, refreshKey = 0 }: RateLimitBannerProps) {
     const [rateLimitStatus, setRateLimitStatus] = useState<RateLimitStatus | null>(null);
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
-        if (!customApiKey) {
-            fetchRateLimit();
-        } else {
-            setIsLoading(false);
-            setRateLimitStatus(null);
-        }
-    }, [customApiKey]);
-
-    const fetchRateLimit = async () => {
-        try {
-            const status = await getRateLimitStatus();
-            setRateLimitStatus(status);
-        } catch (error) {
-            console.error('Failed to fetch rate limit:', error);
-        } finally {
-            setIsLoading(false);
-        }
-    };
+        if (customApiKey) return;  // not shown with the user's own key
+        // Only the latest request may update: after quick translations an older
+        // answer arriving last would otherwise show a stale count
+        let cancelled = false;
+        getRateLimitStatus()
+            .then(status => { if (!cancelled) setRateLimitStatus(status); })
+            .catch(error => console.error('Failed to fetch rate limit:', error))
+            .finally(() => { if (!cancelled) setIsLoading(false); });
+        return () => { cancelled = true; };
+    }, [customApiKey, refreshKey]);
 
     if (isLoading || customApiKey || !rateLimitStatus?.shared_key_available) {
         return null;
@@ -55,7 +49,7 @@ export function RateLimitBanner({ customApiKey }: RateLimitBannerProps) {
                     </svg>
                 </div>
                 <div className="banner-text">
-                    <strong>Using shared API key</strong>
+                    <strong>Free translations</strong>
                     {remaining > 0 ? (
                         <span> — {remaining} of {limit} free translations remaining today</span>
                     ) : (
@@ -65,9 +59,9 @@ export function RateLimitBanner({ customApiKey }: RateLimitBannerProps) {
                 <button
                     className="banner-action"
                     onClick={() => window.dispatchEvent(new CustomEvent('openApiKeyModal'))}
-                    aria-label="Add your own API key for unlimited access"
+                    aria-label="Add your own API key to translate without the daily limit"
                 >
-                    Get unlimited access
+                    Use your own key
                 </button>
             </div>
         </div>

@@ -13,7 +13,7 @@
 **Error:** Translation fails even with an API key set
 
 1. Confirm the key has no leading/trailing spaces
-2. Check that the Gemini API is enabled at [Google AI Studio](https://makersuite.google.com/app/apikey)
+2. Check that the Gemini API is enabled at [Google AI Studio](https://aistudio.google.com/apikey)
 3. Verify you haven't exceeded free tier quota
 4. Try regenerating a new key, clear browser cache, re-enter it in the app
 
@@ -21,8 +21,7 @@
 
 **Error:** CORS policy blocking requests
 
-1. Update `CORS_ORIGINS` environment variable in the Render Dashboard with your domain
-2. Or add the domain directly in `config.py` inside the `__init__` method (not at class body level)
+1. Set the `CORS_ORIGINS` environment variable on your host to include your domain
 3. Redeploy
 
 ## Build Fails

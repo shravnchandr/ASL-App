@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useCallback, useRef, useState } from 'react';
 import { useCamera } from '../../hooks/useCamera';
 import { useHandDetection } from '../../hooks/useHandDetection';
 import { useASLClassifier } from '../../hooks/useASLClassifier';
@@ -12,19 +12,64 @@ import { SpellingDisplay } from './SpellingDisplay';
 import { HandGuide } from './HandGuide';
 import { CameraTutorial } from './CameraTutorial';
 import './CameraPage.css';
+import './PhraseMode.css';
+
+// Pulls in ONNX Runtime and three more MediaPipe models — only on demand
+const PhraseMode = lazy(() => import('./PhraseMode'));
 
 interface CameraPageProps {
   onBack?: () => void;
 }
 
 type CameraState = 'loading' | 'permission' | 'active' | 'error';
+type CameraMode = 'letters' | 'phrases';
 
 // Target frame rate for hand detection (lower = less CPU usage)
 const TARGET_FPS = 15;
 const FRAME_INTERVAL = 1000 / TARGET_FPS;
 
+const MODES: { id: CameraMode; label: string; beta?: boolean }[] = [
+  { id: 'letters', label: 'Letters' },
+  { id: 'phrases', label: 'Phrases', beta: true },
+];
+
 export default function CameraPage({ onBack }: CameraPageProps) {
   const handleBack = onBack ?? (() => { window.location.href = '/'; });
+  // /camera?mode=phrases opens phrase mode directly
+  const [mode, setMode] = useState<CameraMode>(() =>
+    new URLSearchParams(window.location.search).get('mode') === 'phrases' ? 'phrases' : 'letters'
+  );
+
+  return (
+    <>
+      <div className="camera-mode-switch">
+        <div className="camera-mode-switch__group" role="group" aria-label="Recognition mode">
+          {MODES.map(m => (
+            <button
+              key={m.id}
+              className={`camera-mode-switch__tab ${mode === m.id ? 'camera-mode-switch__tab--active' : ''}`}
+              aria-pressed={mode === m.id}
+              onClick={() => setMode(m.id)}
+            >
+              {m.label}
+              {m.beta && <span className="camera-mode-switch__beta">Beta</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {mode === 'letters' ? (
+        <SpellingMode onBack={handleBack} />
+      ) : (
+        <Suspense fallback={<div className="camera-page"><div className="camera-page__loading"><div className="camera-page__spinner" /></div></div>}>
+          <PhraseMode onBack={handleBack} />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
   const { videoRef, isReady: cameraReady, isLoading: cameraLoading, error: cameraError, facingMode, flipCamera, startCamera, stopCamera } = useCamera();
   const { landmarks, normalizedLandmarks, isHandDetected, isLoading: handLoading, error: handError, processFrame } = useHandDetection();
   const { predict, isLoading: modelLoading, error: modelError } = useASLClassifier();
@@ -57,13 +102,22 @@ export default function CameraPage({ onBack }: CameraPageProps) {
   })();
 
   useEffect(() => {
-    if (!isLoading && !error) {
+    // Not keyed on cameraError: "Try Again" calls startCamera, which clears it,
+    // and this effect would then open a second camera request alongside
+    if (!isLoading && !handError && !modelError) {
       startCamera();
     }
-  }, [isLoading, error, startCamera]);
+  }, [isLoading, handError, modelError, startCamera]);
+
+  // Read through a ref so a new sound callback (sounds toggled) doesn't re-run
+  // recognition on a frame that has already been classified
+  const playLetterAddedRef = useRef(playLetterAdded);
+  useEffect(() => { playLetterAddedRef.current = playLetterAdded; }, [playLetterAdded]);
 
   useEffect(() => {
-    if (!cameraReady || isLoading) return;
+    // The first detection compiles GPU shaders and blocks the main thread for
+    // seconds; wait for the tutorial to close so its buttons stay responsive
+    if (!cameraReady || isLoading || !tutorialComplete) return;
 
     const processLoop = (timestamp: number) => {
       if (!isMountedRef.current) return;
@@ -88,45 +142,48 @@ export default function CameraPage({ onBack }: CameraPageProps) {
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [cameraReady, isLoading, videoRef, processFrame]);
+  }, [cameraReady, isLoading, tutorialComplete, videoRef, processFrame]);
 
   useEffect(() => {
     if (landmarks && !isLoading) {
       let isCurrent = true;
       void predict(landmarks).then(result => {
         if (!isCurrent || !result) return;
-        predictionBufferRef.current.add(result.label);
-        const stablePrediction = predictionBufferRef.current.getStablePrediction();
-        if (stablePrediction) {
+        predictionBufferRef.current.add(result.label, result.confidence);
+        const stable = predictionBufferRef.current.getStable();
+        if (stable) {
+          // Confidence of the frames that agree on this label, not of the latest
+          // frame, which may have predicted something else
+          const { label: stablePrediction, confidence: stableConfidence } = stable;
           setPrediction(stablePrediction);
-          setConfidence(result.confidence);
+          setConfidence(stableConfidence);
 
           const now = Date.now();
 
-          if (stablePrediction === lastAddedLetterRef.current) {
-            setHoldProgress(0);
-            letterHoldStartRef.current = null;
-          } else if (stablePrediction === lastStablePredictionRef.current) {
-            if (letterHoldStartRef.current !== null && result.confidence > 0.8) {
-              const elapsed = now - letterHoldStartRef.current;
-              setHoldProgress(Math.min(elapsed / LETTER_HOLD_THRESHOLD, 1));
-
-              if (elapsed >= LETTER_HOLD_THRESHOLD) {
-                setSpelledLetters(prev => [...prev, stablePrediction]);
-                setSignsRecognized(prev => prev + 1);
-                lastAddedLetterRef.current = stablePrediction;
-                letterHoldStartRef.current = null;
-                setHoldProgress(0);
-                announceToScreenReader(`Added ${stablePrediction.toUpperCase()} to spelling`);
-                playLetterAdded();
-              }
-            } else if (result.confidence <= 0.8) {
-              setHoldProgress(0);
-            }
-          } else {
+          if (stablePrediction !== lastStablePredictionRef.current) {
             lastStablePredictionRef.current = stablePrediction;
-            letterHoldStartRef.current = result.confidence > 0.8 ? now : null;
+            letterHoldStartRef.current = null;
+          }
+
+          if (stablePrediction === lastAddedLetterRef.current || stableConfidence <= 0.8) {
+            // Already added, or a low-confidence frame: the hold must restart from scratch
+            letterHoldStartRef.current = null;
             setHoldProgress(0);
+          } else {
+            // Measure one continuous high-confidence interval for this label
+            if (letterHoldStartRef.current === null) letterHoldStartRef.current = now;
+            const elapsed = now - letterHoldStartRef.current;
+            setHoldProgress(Math.min(elapsed / LETTER_HOLD_THRESHOLD, 1));
+
+            if (elapsed >= LETTER_HOLD_THRESHOLD) {
+              setSpelledLetters(prev => [...prev, stablePrediction]);
+              setSignsRecognized(prev => prev + 1);
+              lastAddedLetterRef.current = stablePrediction;
+              letterHoldStartRef.current = null;
+              setHoldProgress(0);
+              announceToScreenReader(`Added ${stablePrediction.toUpperCase()} to spelling`);
+              playLetterAddedRef.current();
+            }
           }
         } else {
           lastStablePredictionRef.current = null;
@@ -136,7 +193,8 @@ export default function CameraPage({ onBack }: CameraPageProps) {
       });
       return () => { isCurrent = false; };
     }
-  }, [landmarks, isLoading, predict, playLetterAdded]);
+    // Once per new set of landmarks (each detected frame), never again for the same one
+  }, [landmarks, isLoading, predict]);
 
   useEffect(() => {
     if (!isHandDetected) {

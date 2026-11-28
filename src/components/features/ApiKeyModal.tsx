@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { trapFocus, handleEscapeKey } from '../../utils/accessibility';
+import { useState, useRef } from 'react';
+import { useModal } from '../../hooks/useModal';
 import { useApp } from '../../contexts/AppContext';
 import './ApiKeyModal.css';
 
@@ -14,19 +14,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
     const [showInstructions, setShowInstructions] = useState(false);
     const modalRef = useRef<HTMLDivElement>(null);
 
-    useEffect(() => {
-        if (!isOpen) return;
-
-        const cleanup = modalRef.current ? trapFocus(modalRef.current) : () => { };
-        const cleanupEscape = handleEscapeKey(onClose);
-        document.body.style.overflow = 'hidden';
-
-        return () => {
-            cleanup();
-            cleanupEscape();
-            document.body.style.overflow = '';
-        };
-    }, [isOpen, onClose]);
+    const requestClose = useModal(isOpen, modalRef, onClose);
 
     const handleSave = () => {
         if (apiKey.trim()) {
@@ -44,7 +32,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
     if (!isOpen) return null;
 
     return (
-        <div className="modal-backdrop" onClick={onClose}>
+        <div className="modal-backdrop" onClick={requestClose}>
             <div
                 ref={modalRef}
                 className="modal-container api-key-modal"
@@ -66,7 +54,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
 
                 <div className="modal-body">
                     <p className="modal-description">
-                        Use your own Google Gemini API key for unlimited translations. Your key is stored locally and never sent to our servers.
+                        Use your own Google Gemini API key to translate without the daily free limit. Your key is saved in this browser and sent to our server with each translation, which uses it to call Google. It is not saved on our server. Google's own limits for your key still apply.
                     </p>
 
                     <div className="form-group">
@@ -102,7 +90,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
                                 <li>
                                     Visit{' '}
                                     <a
-                                        href="https://makersuite.google.com/app/apikey"
+                                        href="https://aistudio.google.com/apikey"
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="external-link"
@@ -119,7 +107,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
                                 <li>Paste it in the field above and click "Save"</li>
                             </ol>
                             <div className="instructions-note">
-                                <strong>Note:</strong> The API key is free to create and includes a generous free tier. Your key is stored only in your browser's local storage.
+                                <strong>Note:</strong> The API key is free to create and includes a generous free tier. Remove the key here at any time to delete it from this browser.
                             </div>
                         </div>
                     )}

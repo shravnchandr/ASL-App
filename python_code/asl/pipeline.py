@@ -2,7 +2,7 @@
 Google-genai pipeline for ASL translation.
 
 Uses google-genai directly (no LangChain/LangGraph) to keep memory footprint
-low on Render Starter (512MB RAM).
+low on small hosts (512MB RAM).
 
 Two-agent pipeline:
   1. Grammar Agent  — applies 11 ASL grammar rules, outputs gloss sequence
@@ -13,31 +13,66 @@ Public API:
 """
 
 import os
+import random
 import re
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterator, Optional
 
+import httpx
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai.types import GenerateContentResponseUsageMetadata
 from colorama import Fore, Style
 
-from .schemas import GrammarPlanSchema, SentenceDescriptionSchema
+from .schemas import (
+    DescriptionSchema,
+    GeneratedSentenceSchema,
+    GrammarPlanSchema,
+    SentenceDescriptionSchema,
+)
+from .knowledge_base import (
+    _build_knowledge_context,
+    _exact_kb_entry,
+    _fs_characters,
+)
+
+# Fields copied verbatim from an exact KB match; simple_description stays model-written.
+_KB_FIELDS = ("hand_shape", "location", "movement", "non_manual_markers")
+
+
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*([\s\S]*?)\s*```$", re.IGNORECASE)
 
 
 def _strip_json_fences(text: str) -> str:
     """Remove markdown code fences that LLMs occasionally wrap around JSON output."""
     stripped = text.strip()
-    match = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", stripped)
+    match = _JSON_FENCE_RE.match(stripped)
     return match.group(1) if match else stripped
-from .knowledge_base import (
-    _build_knowledge_context,
-    _extract_fs_glosses,
-    _get_kb_matched_words,
-)
 
-MODEL_NAME = "gemini-2.5-flash"
+
+def _response_json(response, agent: str) -> str:
+    """The response's JSON text. A blocked or empty answer (response.text is None)
+    becomes a clear error naming the finish reason, not an AttributeError."""
+    text = response.text
+    if not text:
+        candidates = getattr(response, "candidates", None) or []
+        reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+        raise ValueError(f"{agent} returned no text (finish reason: {reason or 'unknown'})")
+    return _strip_json_fences(text)
+
+
+MODEL_NAME = "gemini-2.5-flash"  # default; ASLPipeline(model_name=...) overrides (Settings.model_name)
+
+# After a failed cache creation, wait this long before trying again
+_GRAMMAR_CACHE_RETRY_S = 600
+
+# Per-HTTP-call deadline. _gemini_with_retry may retry, so total worst case is
+# bounded by attempts × this + backoff; the route also enforces its own budget.
+_HTTP_TIMEOUT_MS = 25_000
 
 
 @dataclass
@@ -53,6 +88,22 @@ class _PipelineStats:
     total_output_tokens: int = 0
 
 
+def _merge_usage(
+    a: Optional[GenerateContentResponseUsageMetadata], b: Optional[GenerateContentResponseUsageMetadata]
+) -> Optional[GenerateContentResponseUsageMetadata]:
+    """Token counts of two calls added together (a corrective retry is billed too)."""
+    if a is None or b is None:
+        return a or b
+    ca, cb = _usage_counts(a), _usage_counts(b)
+    return GenerateContentResponseUsageMetadata(
+        prompt_token_count=ca["prompt"] + cb["prompt"],
+        cached_content_token_count=ca["cached"] + cb["cached"],
+        thoughts_token_count=ca["thinking"] + cb["thinking"],
+        candidates_token_count=ca["output"] + cb["output"],
+        total_token_count=ca["total"] + cb["total"],
+    )
+
+
 def _usage_counts(usage: Optional[GenerateContentResponseUsageMetadata]) -> dict[str, int]:
     """Extract token counts from a Gemini response's usage_metadata."""
     if usage is None:
@@ -65,22 +116,52 @@ def _usage_counts(usage: Optional[GenerateContentResponseUsageMetadata]) -> dict
         "total":    getattr(usage, "total_token_count", 0) or 0,
     }
 
-_RETRYABLE_PHRASES = ("503", "unavailable", "resource exhausted", "429", "overloaded")
+# Fallback for errors that aren't the SDK's own types (wrappers, test doubles)
+_RETRYABLE_PHRASES = ("503", "unavailable", "resource exhausted", "resource_exhausted", "429", "overloaded")
 _MAX_RETRIES = 3
-_RETRY_BASE_DELAY = 2.0  # seconds; doubled each attempt
+_RETRY_BASE_DELAY = 2.0  # seconds; doubled each attempt, with jitter
 
 
-def _gemini_with_retry(fn, *args, **kwargs):
-    """Call fn(*args, **kwargs), retrying on transient Gemini 503/429 errors."""
+def _is_transient(e: Exception) -> bool:
+    """Worth retrying: any 5xx, a 429, or a network failure (timeout, reset)."""
+    if isinstance(e, genai_errors.ServerError):
+        return True
+    if isinstance(e, genai_errors.ClientError):
+        return e.code == 429
+    if isinstance(e, httpx.TransportError):
+        return True
+    msg = str(e).lower()
+    return any(p in msg for p in _RETRYABLE_PHRASES)
+
+
+def _is_stale_cache_error(e: Exception) -> bool:
+    """The grammar cache expired or was evicted. Only errors that are about the
+    cache count: a bare INVALID_ARGUMENT (bad request, bad key) does not."""
+    msg = str(e).lower()
+    return "cache" in msg and any(
+        k in msg for k in ("not found", "not_found", "expired", "permission denied", "invalid")
+    )
+
+
+def _gemini_with_retry(fn, *args, _deadline: Optional[float] = None, **kwargs):
+    """Call fn(*args, **kwargs), retrying transient Gemini errors.
+
+    _deadline (time.monotonic()) is the request's time budget: no call starts
+    after it and no retry waits past it. The route stops waiting at its own
+    timeout, but this thread runs on, so without it an abandoned request could
+    keep a worker slot busy for minutes of retries."""
     for attempt in range(_MAX_RETRIES):
+        if _deadline is not None and time.monotonic() >= _deadline:
+            raise TimeoutError("translation time budget used up")
         try:
             return fn(*args, **kwargs)
         except Exception as e:
-            msg = str(e).lower()
-            is_transient = any(p in msg for p in _RETRYABLE_PHRASES)
-            if not is_transient or attempt == _MAX_RETRIES - 1:
+            if not _is_transient(e) or attempt == _MAX_RETRIES - 1:
                 raise
-            delay = _RETRY_BASE_DELAY * (2 ** attempt)
+            # Full jitter, so simultaneous failures don't retry in lockstep
+            delay = _RETRY_BASE_DELAY * (2 ** attempt) * random.uniform(0.5, 1.0)
+            if _deadline is not None and time.monotonic() + delay >= _deadline:
+                raise
             print(
                 f"{Fore.YELLOW}  Gemini transient error (attempt {attempt + 1}/{_MAX_RETRIES}), "
                 f"retrying in {delay:.0f}s: {e}{Style.RESET_ALL}"
@@ -194,7 +275,19 @@ _GRAMMAR_SYSTEM_PROMPT = (
 
 def _make_client(api_key: Optional[str] = None) -> genai.Client:
     """Create a Gemini client using the provided key, or fall back to env."""
-    return genai.Client(api_key=api_key or os.environ.get("GOOGLE_API_KEY"))
+    return genai.Client(
+        api_key=api_key or os.environ.get("GOOGLE_API_KEY"),
+        http_options=types.HttpOptions(timeout=_HTTP_TIMEOUT_MS),
+    )
+
+
+def _close_client(client) -> None:
+    close = getattr(client, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
 
 
 def _log_usage(agent: str, usage: Optional[GenerateContentResponseUsageMetadata]) -> None:
@@ -212,11 +305,17 @@ def _log_usage(agent: str, usage: Optional[GenerateContentResponseUsageMetadata]
 
 
 def _run_instructor_agent(
-    input_text: str, original_input: str, api_key: Optional[str] = None
+    input_text: str,
+    original_input: str,
+    api_key: Optional[str] = None,
+    *,
+    client=None,
+    model: str = MODEL_NAME,
+    deadline: Optional[float] = None,
 ) -> tuple[SentenceDescriptionSchema, Optional[GenerateContentResponseUsageMetadata]]:
     """Call the Translation Agent and return a SentenceDescriptionSchema."""
     print(
-        f"{Fore.MAGENTA}🤖 Instructor Agent: Generating signs for '{input_text}'...{Style.RESET_ALL}"
+        f"{Fore.MAGENTA}🤖 Instructor Agent: Generating signs for {len(input_text.split())} glosses...{Style.RESET_ALL}"
     )
 
     knowledge_context = _build_knowledge_context(input_text)
@@ -262,54 +361,139 @@ def _run_instructor_agent(
         f"ASL Gloss Order: '{input_text}'"
     )
 
-    client = _make_client(api_key)
-    response = _gemini_with_retry(
-        client.models.generate_content,
-        model=MODEL_NAME,
-        contents="Generate detailed ASL sign descriptions for the gloss sequence.",
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.0,
-            response_mime_type="application/json",
-            response_schema=SentenceDescriptionSchema,
-        ),
-    )
-    usage = response.usage_metadata
-    _log_usage("translation", usage)
-    result = SentenceDescriptionSchema.model_validate_json(_strip_json_fences(response.text))
+    def generate(contents: str):
+        response = _gemini_with_retry(
+            client.models.generate_content,
+            _deadline=deadline,
+            model=model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.0,
+                response_mime_type="application/json",
+                response_schema=GeneratedSentenceSchema,
+            ),
+        )
+        _log_usage("translation", response.usage_metadata)
+        parsed = GeneratedSentenceSchema.model_validate_json(_response_json(response, "Translation agent"))
+        return parsed, response.usage_metadata
 
-    fs_map = _extract_fs_glosses(input_text)
-    kb_matched = _get_kb_matched_words(input_text)
-    # normalize: strip hyphens so "New York City" matches "NEW-YORK-CITY"
-    fs_map_norm = {"".join(k.split("-")): k for k in fs_map}
-
-    for sign in result.signs:
-        clean_word = sign.word.upper()
-        if clean_word.startswith("FS-"):
-            clean_word = clean_word[3:]
-            sign.word = (
-                sign.word[3:] if sign.word.upper().startswith("FS-") else sign.word
-            )
-        norm_key = clean_word.replace("-", "").replace(" ", "")
-        if clean_word in fs_map:
-            fs_key: str | None = clean_word
-        elif norm_key in fs_map_norm:
-            fs_key = fs_map_norm[norm_key]
-        else:
-            fs_key = None
-        if fs_key:
-            sign.is_fingerspelled = True
-            sign.fingerspell_letters = fs_map[fs_key]
-            if "-" in fs_key and sign.word == clean_word:  # readable display: replace hyphens with spaces
-                sign.word = fs_key.replace("-", " ").title()
+    owns_client = client is None
+    if owns_client:
+        client = _make_client(api_key)
+    try:
+        generated, first_usage = generate("Generate detailed ASL sign descriptions for the gloss sequence.")
+        usage = first_usage
+        signs, missing = _align_signs(generated.signs, input_text)
+        if missing:
+            # One corrective attempt; a second incomplete answer fails the request
+            # so it is never returned or cached as a successful translation.
             print(
-                f"{Fore.CYAN}   -> Fingerspell forced: {fs_key} → "
-                f"{fs_map[fs_key]}{Style.RESET_ALL}"
+                f"{Fore.YELLOW}   -> {len(missing)} gloss(es) without a sign; asking again{Style.RESET_ALL}"
             )
-        if clean_word in kb_matched or norm_key in {k.replace("-", "").replace(" ", "") for k in kb_matched}:
-            sign.kb_verified = True
+            generated, retry_usage = generate(
+                "Your previous answer did not cover the gloss sequence. Return exactly one sign "
+                "per gloss, in this order, using each gloss as the word: "
+                + " | ".join(input_text.split())
+            )
+            signs, missing = _align_signs(generated.signs, input_text)
+            usage = _merge_usage(first_usage, retry_usage)  # both calls are billed
+    finally:
+        if owns_client:
+            _close_client(client)
+    if missing:
+        raise ValueError(
+            f"Translation agent left out {len(missing)} of {len(input_text.split())} glosses"
+        )
+    return _postprocess_signs(generated, signs), usage
 
-    return result, usage
+
+def _gloss_key(word: str) -> str:
+    """Identity of a gloss or sign word for matching: fs- prefix, case and punctuation ignored."""
+    word = word.strip()
+    if word.lower().startswith("fs-"):
+        word = word[3:]
+    return "".join(c for c in word.upper() if c.isalnum())
+
+
+def _align_signs(signs: list, input_text: str) -> tuple[list[tuple[str, object]], list[str]]:
+    """
+    Put the model's signs in gloss order, one per gloss. Signs that match no gloss
+    are dropped, and a repeated gloss reuses its sign. Returns (gloss, sign) pairs
+    in order, so later steps decide from the gloss itself, and the glosses that
+    have no sign at all (which cannot be repaired here).
+    """
+    pool: dict[str, list] = {}
+    for sign in signs:
+        pool.setdefault(_gloss_key(sign.word), []).append(sign)
+
+    ordered: list[tuple[str, object]] = []
+    missing: list[str] = []
+    used: dict[str, object] = {}
+    for gloss in input_text.split():
+        key = _gloss_key(gloss)
+        if not key:
+            continue  # punctuation-only token: nothing to sign
+        if pool.get(key):
+            used[key] = pool[key].pop(0)
+            ordered.append((gloss, used[key]))
+        elif key in used:
+            ordered.append((gloss, used[key].model_copy(deep=True)))
+        else:
+            missing.append(gloss)
+    return ordered, missing
+
+
+def _postprocess_signs(
+    generated: GeneratedSentenceSchema, aligned: list[tuple[str, object]]
+) -> SentenceDescriptionSchema:
+    """
+    Apply deterministic server-side corrections to the model output, deciding
+    from the gloss each sign was aligned to (_align_signs), never from the word
+    the model wrote: an fs- gloss is fingerspelled from its own letters, and an
+    exact KB match overwrites the detailed fields with the verified entry and
+    sets kb_verified. kb_verified is never taken from the model.
+
+    Pairing by gloss keeps "MAY fs-MAY" apart (the month sign stays verified)
+    and finds "#YES" when the model wrote "YES". A model-identified proper noun
+    with no fs- gloss is spelled from its own word. An empty sign list is an
+    error, not a successful translation.
+    """
+    if not aligned:
+        raise ValueError("Translation agent returned no signs")
+
+    signs: list[DescriptionSchema] = []
+    for gloss, generated_sign in aligned:
+        sign = DescriptionSchema(**generated_sign.model_dump(), kb_verified=False)
+        if sign.word.upper().startswith("FS-"):
+            sign.word = sign.word[3:]
+
+        if gloss.lower().startswith("fs-"):
+            spelled = gloss[3:].upper()
+            letters = _fs_characters(spelled)
+            # Nothing spellable (e.g. a non-Latin script): shown as a word, not as empty letters
+            sign.is_fingerspelled = bool(letters)
+            sign.fingerspell_letters = letters
+            if letters and all(c.isdigit() for c in letters):
+                sign.word = "".join(letters)  # numeric: 6-1-7 → 617
+            elif "-" in spelled and _gloss_key(sign.word) == _gloss_key(spelled):
+                sign.word = spelled.replace("-", " ").title()  # NEW-YORK-CITY → New York City
+            print(f"{Fore.CYAN}   -> Fingerspell forced: {len(letters)} characters{Style.RESET_ALL}")
+        elif (entry := _exact_kb_entry(gloss)):
+            for field in _KB_FIELDS:
+                setattr(sign, field, entry[field])
+            sign.kb_verified = True
+            sign.is_fingerspelled = False
+            sign.fingerspell_letters = []
+        elif sign.is_fingerspelled:
+            # Proper noun the model identified without an fs- gloss
+            sign.fingerspell_letters = _fs_characters(sign.word)
+            sign.is_fingerspelled = bool(sign.fingerspell_letters)
+        else:
+            sign.fingerspell_letters = []
+        signs.append(sign)
+
+    return SentenceDescriptionSchema(signs=signs, note=generated.note)
 
 
 class ASLPipeline:
@@ -317,23 +501,76 @@ class ASLPipeline:
     Two-agent ASL translation pipeline (Grammar Agent → Translation Agent).
     """
 
-    def __init__(self) -> None:
-        # Store the startup API key so cache is skipped for custom user keys (different key)
-        self._init_api_key: Optional[str] = os.environ.get("GOOGLE_API_KEY")
+    def __init__(
+        self, default_api_key: Optional[str] = None, model_name: str = MODEL_NAME,
+        time_budget_s: Optional[float] = None, use_grammar_cache: bool = False,
+    ) -> None:
+        # Store the startup API key so cache is skipped for custom user keys (different key).
+        # Callers pass it explicitly (app.py reads it from Settings, which loads .env);
+        # the env var is a fallback for the CLI and tests.
+        self._init_api_key: Optional[str] = default_api_key or os.environ.get("GOOGLE_API_KEY")
+        self._model = model_name
+        # Per-request budget (the route's TRANSLATE_TIMEOUT_SECONDS): no Gemini call or retry past it
+        self._time_budget_s = time_budget_s
+        self._server_client = None  # created lazily, reused across requests, closed in close()
+        self._client_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        # When creating the cache failed, the next attempt is due at this time
+        # (time.monotonic()); without it one failure meant no cache until a restart
+        self._grammar_cache_retry_at: Optional[float] = None
+        # Off by default (ENABLE_GRAMMAR_CACHE): the prompt is ~1.4k tokens, Gemini 2.5
+        # already discounts repeated prefixes implicitly, and an explicit cache is
+        # billed per hour it exists, so at low traffic it costs more than it saves
+        # (and free-tier keys may not be allowed to create one at all)
         self._grammar_cache_name: Optional[str] = (
-            self._try_create_grammar_cache() if self._init_api_key else None
+            self._create_grammar_cache_or_schedule() if use_grammar_cache and self._init_api_key else None
         )
+        self._stats_lock = threading.Lock()
         self._stats = _PipelineStats()
+
+    def _get_server_client(self):
+        with self._client_lock:
+            if self._server_client is None:
+                self._server_client = _make_client(self._init_api_key)
+            return self._server_client
+
+    @contextmanager
+    def _client_for(self, api_key: Optional[str]) -> Iterator:
+        """Shared client for the server key; a short-lived, closed client for custom keys."""
+        if not api_key or api_key == self._init_api_key:
+            yield self._get_server_client()
+            return
+        client = _make_client(api_key)
+        try:
+            yield client
+        finally:
+            _close_client(client)
+
+    def close(self) -> None:
+        """Delete this process's grammar cache (it is billed until it expires), then
+        close the shared client. Blocking: call it from a worker thread."""
+        with self._cache_lock:
+            name, self._grammar_cache_name = self._grammar_cache_name, None
+            self._grammar_cache_retry_at = None
+        if name:
+            try:
+                self._get_server_client().caches.delete(name=name)
+            except Exception as e:
+                print(f"{Fore.YELLOW}  Could not delete grammar cache {name}: {e}{Style.RESET_ALL}")
+        with self._client_lock:
+            if self._server_client is not None:
+                _close_client(self._server_client)
+                self._server_client = None
 
     def _try_create_grammar_cache(self) -> Optional[str]:
         """Upload _GRAMMAR_SYSTEM_PROMPT to Gemini's cache. Returns the cache name or None."""
         try:
-            client = genai.Client(api_key=self._init_api_key)
+            client = self._get_server_client()
             cache = client.caches.create(
-                model=MODEL_NAME,
+                model=self._model,
                 config=types.CreateCachedContentConfig(
                     system_instruction=_GRAMMAR_SYSTEM_PROMPT,
-                    ttl="86400s",  # 24 hours — covers a full Render deployment cycle
+                    ttl="86400s",  # 24 hours — covers a full deployment cycle
                 ),
             )
             print(
@@ -346,22 +583,50 @@ class ASLPipeline:
             )
             return None
 
+    def _create_grammar_cache_or_schedule(self) -> Optional[str]:
+        """Create the cache; on failure, schedule another attempt after a cooldown."""
+        name = self._try_create_grammar_cache()
+        self._grammar_cache_retry_at = None if name else time.monotonic() + _GRAMMAR_CACHE_RETRY_S
+        return name
+
+    def _uses_server_key(self, api_key: Optional[str]) -> bool:
+        return bool(self._init_api_key) and (api_key or self._init_api_key) == self._init_api_key
+
     def _can_use_grammar_cache(self, api_key: Optional[str] = None) -> bool:
         """True only when the server's own key is being used (cache was built with it)."""
-        effective_key = api_key or os.environ.get("GOOGLE_API_KEY")
-        return (
-            self._grammar_cache_name is not None
-            and effective_key == self._init_api_key
-        )
+        return self._grammar_cache_name is not None and self._uses_server_key(api_key)
 
-    def _run_grammar_agent(self, english_input: str, api_key: Optional[str] = None) -> tuple[GrammarPlanSchema, Optional[GenerateContentResponseUsageMetadata]]:
+    def _retry_grammar_cache_if_due(self) -> None:
+        """No cache because creating it failed: try again once the cooldown is over."""
+        retry_at = self._grammar_cache_retry_at
+        if self._grammar_cache_name is not None or retry_at is None or time.monotonic() < retry_at:
+            return
+        with self._cache_lock:
+            if self._grammar_cache_name is None and self._grammar_cache_retry_at == retry_at:
+                self._grammar_cache_name = self._create_grammar_cache_or_schedule()
+
+    def _refresh_grammar_cache(self, stale_name: str) -> Optional[str]:
+        """Recreate an expired cache once; concurrent callers reuse the replacement."""
+        with self._cache_lock:
+            if self._grammar_cache_name == stale_name:
+                print(f"{Fore.YELLOW}  Grammar cache stale, recreating...{Style.RESET_ALL}")
+                self._grammar_cache_name = self._create_grammar_cache_or_schedule()
+            return self._grammar_cache_name
+
+    def _run_grammar_agent(
+        self, english_input: str, api_key: Optional[str] = None, client=None, deadline: Optional[float] = None
+    ) -> tuple[GrammarPlanSchema, Optional[GenerateContentResponseUsageMetadata]]:
         """Call the Grammar Agent. Uses context cache when the server key is active."""
         print(f"{Fore.MAGENTA}🧠 Grammar Agent: Planning ASL structure...{Style.RESET_ALL}")
-        client = _make_client(api_key)
+        if client is None:
+            with self._client_for(api_key) as owned:
+                return self._run_grammar_agent(english_input, api_key, owned, deadline)
+        if self._uses_server_key(api_key):
+            self._retry_grammar_cache_if_due()
         cache_name = self._grammar_cache_name if self._can_use_grammar_cache(api_key) else None
 
-        def _make_config(with_cache: bool) -> types.GenerateContentConfig:
-            if with_cache:
+        def _make_config(cache_name: Optional[str]) -> types.GenerateContentConfig:
+            if cache_name:
                 return types.GenerateContentConfig(
                     cached_content=cache_name,
                     temperature=0.0,
@@ -383,50 +648,56 @@ class ASLPipeline:
         try:
             response = _gemini_with_retry(
                 client.models.generate_content,
-                model=MODEL_NAME, contents=contents, config=_make_config(bool(cache_name))
+                _deadline=deadline,
+                model=self._model, contents=contents, config=_make_config(cache_name)
             )
         except Exception as e:
-            # Cache expired or was evicted — attempt recreation, then retry.
-            if cache_name and any(
-                kw in str(e).lower() for kw in ("not found", "invalid", "expired")
-            ):
-                print(
-                    f"{Fore.YELLOW}  Grammar cache stale, recreating...{Style.RESET_ALL}"
-                )
-                self._grammar_cache_name = self._try_create_grammar_cache()
+            # Cache expired or was evicted — attempt recreation, then retry with the
+            # *new* cache name (or the inline prompt if recreation failed).
+            if cache_name and _is_stale_cache_error(e):
+                new_cache_name = self._refresh_grammar_cache(cache_name)
                 response = _gemini_with_retry(
                     client.models.generate_content,
-                    model=MODEL_NAME,
+                    _deadline=deadline,
+                    model=self._model,
                     contents=contents,
-                    config=_make_config(bool(self._grammar_cache_name)),
+                    config=_make_config(new_cache_name),
                 )
             else:
                 raise
 
         usage = response.usage_metadata
         _log_usage("grammar", usage)
-        plan = GrammarPlanSchema.model_validate_json(_strip_json_fences(response.text))
+        plan = GrammarPlanSchema.model_validate_json(_response_json(response, "Grammar agent"))
         print(f"{Fore.GREEN}   -> Reorder needed: {plan.should_reorder}{Style.RESET_ALL}")
         return plan, usage
 
     def invoke(self, state: dict, api_key: Optional[str] = None) -> dict:
         """Run Grammar Agent → Translation Agent. Pass api_key to override the env-var key."""
         english_input = state["english_input"]
+        api_key = api_key or self._init_api_key
+        deadline = time.monotonic() + self._time_budget_s if self._time_budget_s else None
+        with self._client_for(api_key) as client:
+            return self._invoke(english_input, api_key, client, deadline)
 
+    def _invoke(self, english_input: str, api_key: Optional[str], client, deadline: Optional[float] = None) -> dict:
         try:
-            plan, grammar_usage = self._run_grammar_agent(english_input, api_key)
+            plan, grammar_usage = self._run_grammar_agent(english_input, api_key, client, deadline)
         except Exception as e:
             print(f"{Fore.RED}Grammar Agent Error: {e}{Style.RESET_ALL}")
             return {"english_input": english_input, "error": str(e)}
 
-        input_text = plan.asl_gloss_order if plan.asl_gloss_order else english_input
+        # A blank gloss order (only spaces) is no plan: fall back to the English
+        input_text = plan.asl_gloss_order.strip() or english_input
         if plan.should_reorder:
             print(
-                f"{Fore.CYAN}✨ Reorder Node: Using ASL order: '{input_text}'{Style.RESET_ALL}"
+                f"{Fore.CYAN}✨ Reorder Node: Using ASL order ({len(input_text.split())} glosses){Style.RESET_ALL}"
             )
 
         try:
-            result, translation_usage = _run_instructor_agent(input_text, english_input, api_key)
+            result, translation_usage = _run_instructor_agent(
+                input_text, english_input, api_key, client=client, model=self._model, deadline=deadline
+            )
         except Exception as e:
             print(f"{Fore.RED}Instructor Agent Error: {e}{Style.RESET_ALL}")
             return {
@@ -437,15 +708,16 @@ class ASLPipeline:
 
         gc = _usage_counts(grammar_usage)
         tc = _usage_counts(translation_usage)
-        self._stats.requests += 1
-        self._stats.total_prompt_tokens += gc["prompt"] + tc["prompt"]
-        self._stats.total_cached_tokens += gc["cached"] + tc["cached"]
-        self._stats.total_thinking_tokens += gc["thinking"] + tc["thinking"]
-        self._stats.total_output_tokens += gc["output"] + tc["output"]
-        if gc["cached"] > 0:
-            self._stats.grammar_cache_hits += 1
-        else:
-            self._stats.grammar_cache_misses += 1
+        with self._stats_lock:  # up to MAX_CONCURRENT_TRANSLATIONS threads add here
+            self._stats.requests += 1
+            self._stats.total_prompt_tokens += gc["prompt"] + tc["prompt"]
+            self._stats.total_cached_tokens += gc["cached"] + tc["cached"]
+            self._stats.total_thinking_tokens += gc["thinking"] + tc["thinking"]
+            self._stats.total_output_tokens += gc["output"] + tc["output"]
+            if gc["cached"] > 0:
+                self._stats.grammar_cache_hits += 1
+            else:
+                self._stats.grammar_cache_misses += 1
         req_total = gc["total"] + tc["total"]
         print(
             f"{Fore.BLUE}   [request] {req_total} tokens total  "
@@ -462,7 +734,8 @@ class ASLPipeline:
 
     def get_stats(self) -> dict:
         """Return lifetime token usage and cache metrics for this pipeline instance."""
-        s = self._stats
+        with self._stats_lock:  # one consistent snapshot
+            s = _PipelineStats(**vars(self._stats))
         hit_rate = (
             s.grammar_cache_hits / s.requests * 100 if s.requests else 0.0
         )
@@ -483,6 +756,9 @@ class ASLPipeline:
         }
 
 
-def build_asl_graph() -> ASLPipeline:
+def build_asl_graph(
+    default_api_key: Optional[str] = None, model_name: str = MODEL_NAME, time_budget_s: Optional[float] = None,
+    use_grammar_cache: bool = False,
+) -> ASLPipeline:
     """Return a new ASLPipeline instance."""
-    return ASLPipeline()
+    return ASLPipeline(default_api_key, model_name, time_budget_s, use_grammar_cache)

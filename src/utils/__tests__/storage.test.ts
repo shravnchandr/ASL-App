@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { storage } from '../storage';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { localDay, storage } from '../storage';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -91,5 +91,93 @@ describe('storage - SM-2 spaced repetition', () => {
         const progress = storage.getSignProgress('hello')!;
         expect(progress.mastery).toBeGreaterThan(0);
         expect(progress.mastery).toBeLessThanOrEqual(100);
+    });
+});
+
+describe('storage - malformed saved data', () => {
+    beforeEach(() => {
+        localStorageMock.clear();
+    });
+
+    it.each(['null', '42', '"text"', '{"a":1}', '{not json'])('falls back to defaults for %s', (raw) => {
+        for (const key of ['asl_favorites', 'asl_search_history', 'asl_learn_progress', 'asl_learn_stats',
+            'asl_learn_settings', 'asl_level_progress']) {
+            localStorageMock.setItem(key, raw);
+        }
+        expect(storage.getFavorites()).toEqual([]);
+        expect(storage.getSearchHistory()).toEqual([]);
+        expect(storage.getLearningProgress()).toEqual({});
+        expect(storage.getLearningStats()).toEqual({ totalXP: 0, level: 1, streak: 0, lastActivityDate: '' });
+        expect(storage.getLearningSettings()).toEqual({ animationSpeed: 1, difficulty: 'beginner' });
+        expect(storage.getLevelProgress()).toEqual({ unlockedLevels: [1], currentLevel: 1 });
+        expect(storage.isFavorite('hello')).toBe(false);
+    });
+
+    it('keeps valid entries and drops only the damaged ones', () => {
+        storage.updateSignProgress('hello', true);
+        const saved = JSON.parse(localStorageMock.getItem('asl_learn_progress')!);
+        localStorageMock.setItem('asl_learn_progress', JSON.stringify({ ...saved, broken: null, worse: 'x' }));
+        expect(Object.keys(storage.getLearningProgress())).toEqual(['hello']);
+
+        localStorageMock.setItem('asl_favorites', JSON.stringify([{ query: 'hi', timestamp: 1 }, null, { query: 5 }]));
+        expect(storage.getFavorites()).toEqual([{ query: 'hi', timestamp: 1 }]);
+
+        localStorageMock.setItem('asl_level_progress', JSON.stringify({ unlockedLevels: [1, 2, 'x', 99], currentLevel: 2 }));
+        expect(storage.getLevelProgress()).toEqual({ unlockedLevels: [1, 2], currentLevel: 2 });
+    });
+
+    it('repairs damaged scheduling fields so their consumers keep working', () => {
+        const counts = { timesStudied: 3, timesCorrect: 2, mastery: 50 };
+        localStorageMock.setItem('asl_learn_progress', JSON.stringify({
+            a: { ...counts, nextReview: ['2020-01-01'] },
+            b: { ...counts, nextReview: ['2020-01-02'], easeFactor: 'x', interval: null, repetitions: {} },
+            c: { ...counts, nextReview: '2020-01-03', lastStudied: 7 },
+            d: { ...counts, timesStudied: -1 },
+        }));
+
+        // only the entry with a real date is due; sorting no longer throws
+        expect(storage.getSignsDueForReview()).toEqual(['c']);
+        expect(storage.getSignProgress('d')).toBeNull();
+        expect(storage.getSignProgress('c')!.lastStudied).toBe('');
+
+        storage.updateSignProgress('b', true);
+        const b = storage.getSignProgress('b')!;
+        expect(b).toMatchObject({ timesStudied: 4, timesCorrect: 3, repetitions: 1, interval: 1 });
+        expect(b.easeFactor).toBeGreaterThanOrEqual(1.3);
+        expect(b.nextReview).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+});
+
+
+describe('storage - days and streaks', () => {
+    beforeEach(() => { localStorageMock.clear(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("uses the user's own calendar day, not the UTC one", () => {
+        // 11:30 pm local on 3 March; in UTC (west of Greenwich) it may already be the 4th
+        const lateEvening = new Date(2026, 2, 3, 23, 30);
+        expect(localDay(0, lateEvening)).toBe('2026-03-03');
+        expect(localDay(1, lateEvening)).toBe('2026-03-04');
+        expect(localDay(-3, lateEvening)).toBe('2026-02-28');
+    });
+
+    it('schedules reviews in local days', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(2026, 2, 3, 23, 30));
+        storage.updateSignProgress('hello', true); // first correct answer: due in 1 day
+        expect(storage.getSignProgress('hello')!.nextReview).toBe('2026-03-04');
+    });
+
+    it('a streak ends once a whole day is missed', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(2026, 2, 3, 12));
+        storage.addXP(10);
+        vi.setSystemTime(new Date(2026, 2, 4, 12));
+        expect(storage.addXP(10).streak).toBe(2);
+        vi.setSystemTime(new Date(2026, 2, 5, 20)); // next day: still alive
+        expect(storage.getLearningStats().streak).toBe(2);
+        vi.setSystemTime(new Date(2026, 2, 7, 9)); // the 6th was missed
+        expect(storage.getLearningStats().streak).toBe(0);
+        expect(storage.addXP(10).streak).toBe(1);
     });
 });

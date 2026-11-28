@@ -14,14 +14,23 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin123}
       - PORT=8000
       - RATE_LIMIT=10/minute
+      # In a directory volume: SQLite's WAL mode keeps -wal/-shm files next to the
+      # database, which a single-file bind mount would leave inside the container
+      - DATABASE_URL=sqlite+aiosqlite:////app/data/asl_feedback.db
     volumes:
+      # Bind-mount every backend module so --reload picks up edits
       - ./app.py:/app/app.py
+      - ./auth.py:/app/auth.py
+      - ./cache.py:/app/cache.py
       - ./config.py:/app/config.py
+      - ./deps.py:/app/deps.py
       - ./logger.py:/app/logger.py
-      - ./database.py:/app/database.py
+      - ./middleware.py:/app/middleware.py
+      - ./db:/app/db
+      - ./routes:/app/routes
       - ./python_code:/app/python_code
       - ./logs:/app/logs
-      - ./asl_feedback.db:/app/asl_feedback.db
+      - asl-data:/app/data
     command: python -m uvicorn app:app --host 0.0.0.0 --port 8000 --reload
     networks:
       - asl-network
@@ -44,7 +53,9 @@ services:
       - ./tsconfig.json:/app/tsconfig.json
       - ./tsconfig.app.json:/app/tsconfig.app.json
       - ./tsconfig.node.json:/app/tsconfig.node.json
-      - ./node_modules:/app/node_modules
+      # The container's own node_modules: the host's has macOS builds of esbuild
+      # and rollup, which can't run on Linux
+      - frontend-node-modules:/app/node_modules
     command: sh -c "npm install && npm run dev -- --host"
     networks:
       - asl-network
@@ -54,3 +65,7 @@ services:
 networks:
   asl-network:
     driver: bridge
+
+volumes:
+  asl-data:
+  frontend-node-modules:

@@ -37,17 +37,20 @@ function getOrLoadClassifier(): Promise<void> {
       fetch(LABELS_PATH),
     ]);
 
-    if (!scalerRes.ok) throw new Error(`Failed to load scaler: ${scalerRes.statusText}`);
-    if (!labelsRes.ok) throw new Error(`Failed to load labels: ${labelsRes.statusText}`);
-
-    _singleton.scaler = await scalerRes.json() as ScalerParams;
-    _singleton.labels = await labelsRes.json() as string[];
-    _singleton.model = model;
-
-    // Warm up so the first real prediction isn't slow
-    const dummy = tf.zeros([1, 63]);
-    (model.predict(dummy) as tf.Tensor).dispose();
-    dummy.dispose();
+    try {
+      if (!scalerRes.ok) throw new Error(`Failed to load scaler: ${scalerRes.statusText}`);
+      if (!labelsRes.ok) throw new Error(`Failed to load labels: ${labelsRes.statusText}`);
+      const scaler = await scalerRes.json() as ScalerParams;
+      const labels = await labelsRes.json() as string[];
+      // Warm up so the first real prediction isn't slow (tidy frees both tensors)
+      tf.tidy(() => { model.predict(tf.zeros([1, 63])); });
+      _singleton.scaler = scaler;
+      _singleton.labels = labels;
+      _singleton.model = model;
+    } catch (err) {
+      model.dispose(); // its weights are in GPU memory; a retry loads a fresh copy
+      throw err;
+    }
   })().catch(err => {
     _singleton.loadPromise = null; // allow retry on next mount
     throw err;
@@ -92,11 +95,13 @@ export function useASLClassifier(): UseASLClassifierResult {
     }
 
     const inputArray = processLandmarksForModel(landmarks, scaler);
-    const inputTensor = tf.tensor2d([Array.from(inputArray)], [1, 63]);
+    let probabilities: tf.Tensor | null = null;
 
     try {
-      const outputTensor = model.predict(inputTensor) as tf.Tensor;
-      const probabilities = tf.softmax(outputTensor);
+      // tidy frees the input and logits, even if predict throws; only the
+      // probabilities outlive it, and the finally below frees those
+      probabilities = tf.tidy(() =>
+        tf.softmax(model.predict(tf.tensor2d(inputArray, [1, 63])) as tf.Tensor));
       const probArray = await probabilities.data();
 
       let maxIdx = 0;
@@ -108,15 +113,12 @@ export function useASLClassifier(): UseASLClassifierResult {
         }
       }
 
-      inputTensor.dispose();
-      outputTensor.dispose();
-      probabilities.dispose();
-
       return { label: labels[maxIdx], confidence: maxProb };
     } catch (err) {
       console.error('Prediction error:', err);
-      inputTensor.dispose();
       return null;
+    } finally {
+      probabilities?.dispose();
     }
   }, []);
 

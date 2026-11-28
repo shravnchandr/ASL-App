@@ -5,7 +5,6 @@ import { ExerciseCard } from './ExerciseCard';
 import { SignToWordExercise } from './SignToWordExercise';
 import { WordToSignExercise } from './WordToSignExercise';
 import { RecallExercise } from './RecallExercise';
-import { CameraPracticeExercise } from './CameraPracticeExercise';
 import { SignBrowser } from './SignBrowser';
 import { LevelSelector } from './LevelSelector';
 import { GemShape } from '../GemShape';
@@ -15,6 +14,7 @@ import { useSoundEffects } from '../../hooks/useSoundEffects';
 import { storage } from '../../utils/storage';
 import type { SignData } from '../../types';
 import './LearnPage.css';
+
 
 const LearnPageContent: React.FC = () => {
     const {
@@ -44,7 +44,6 @@ const LearnPageContent: React.FC = () => {
     const [signData, setSignData] = useState<SignData | null>(null);
     const [optionSignData, setOptionSignData] = useState<Array<{ sign: string; data: SignData | null }>>([]);
     const [showSignBrowser, setShowSignBrowser] = useState(false);
-    const [exerciseResults, setExerciseResults] = useState<Array<{ sign: string; isCorrect: boolean }>>([]);
     const { playSuccess, playError: playSoundError } = useSoundEffects();
 
     const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -52,6 +51,8 @@ const LearnPageContent: React.FC = () => {
     const isMountedRef = useRef(true);
     const sessionStartTimeRef = useRef<number>(0);
     const [sessionElapsed, setSessionElapsed] = useState(0);
+    // The summary waits for the last answer's feedback, like every other answer
+    const [showSummary, setShowSummary] = useState(false);
 
     const currentExercise = getCurrentExercise();
     const selectedLevelInfo = state.selectedLevel ? getLevelById(state.selectedLevel) : null;
@@ -91,7 +92,7 @@ const LearnPageContent: React.FC = () => {
     }, []);
 
     // Capture elapsed time once on completion so the render doesn't call Date.now() on every tick
-    const sessionIsComplete = state.isSessionActive && state.currentIndex >= state.exercises.length - 1 && !!feedback;
+    const sessionIsComplete = state.isSessionActive && showSummary;
     useEffect(() => {
         if (sessionIsComplete) {
             setSessionElapsed(Math.floor((Date.now() - sessionStartTimeRef.current) / 1000));
@@ -112,24 +113,26 @@ const LearnPageContent: React.FC = () => {
     }, [state.justUnlockedLevel, clearJustUnlocked]);
 
     useEffect(() => {
+        if (!currentExercise) return;
+        // Ignore loads that finish after the user has moved to another exercise,
+        // and don't show the previous exercise's animation while loading.
+        let cancelled = false;
+        setSignData(null);
+        setOptionSignData([]);
+
         const loadCurrentSignData = async () => {
-            if (!currentExercise) return;
-
-            const data = await loadSign(currentExercise.sign);
+            const options = currentExercise.type === 'word-to-sign' ? currentExercise.options ?? [] : [];
+            const [data, optionData] = await Promise.all([
+                loadSign(currentExercise.sign),
+                Promise.all(options.map(async sign => ({ sign, data: await loadSign(sign) }))),
+            ]);
+            if (cancelled) return;
             setSignData(data);
-
-            if (currentExercise.type === 'word-to-sign' && currentExercise.options) {
-                const optionData = await Promise.all(
-                    currentExercise.options.map(async (sign) => ({
-                        sign,
-                        data: await loadSign(sign),
-                    }))
-                );
-                setOptionSignData(optionData);
-            }
+            setOptionSignData(optionData);
         };
 
-        loadCurrentSignData();
+        void loadCurrentSignData();
+        return () => { cancelled = true; };
     }, [currentExercise, loadSign]);
 
     const handleAnswer = useCallback((answer: string, isCorrect: boolean) => {
@@ -137,17 +140,12 @@ const LearnPageContent: React.FC = () => {
             clearTimeout(autoAdvanceTimerRef.current);
         }
 
-        const exerciseType = currentExercise?.type;
         const correctAnswer = currentExercise?.correctAnswer || '';
 
-        if (correctAnswer) {
-            setExerciseResults(prev => [...prev, { sign: correctAnswer, isCorrect }]);
-        }
-
-        answerExercise(answer, isCorrect);
+        const xp = answerExercise(answer, isCorrect);
+        if (xp === null) return;  // already answered (e.g. double submit)
 
         if (isCorrect) {
-            const xp = exerciseType === 'recall' ? 20 : 10;
             setLastXp(xp);
             setShowXp(true);
             setFeedback({ isCorrect: true, message: 'Correct! Great job!' });
@@ -164,7 +162,7 @@ const LearnPageContent: React.FC = () => {
             if (!isMountedRef.current) return;
 
             if (isLastExercise()) {
-                // leave state as-is — session complete screen renders from state
+                setShowSummary(true);
             } else {
                 nextExercise();
                 setFeedback(null);
@@ -172,6 +170,8 @@ const LearnPageContent: React.FC = () => {
             }
         }, 2000);
     }, [answerExercise, currentExercise, isLastExercise, nextExercise, playSuccess, playSoundError]);
+
+    const exerciseResults = state.results;
 
     const handleSkip = useCallback(() => {
         setFeedback(null);
@@ -185,27 +185,54 @@ const LearnPageContent: React.FC = () => {
         }
     }, [isLastExercise, nextExercise, endSession, selectLevel]);
 
+    // Every new session goes through here: feedback left over from the previous
+    // session would otherwise disable the first exercise's answers
+    const resetSessionUi = useCallback(() => {
+        if (autoAdvanceTimerRef.current) {
+            clearTimeout(autoAdvanceTimerRef.current);
+            autoAdvanceTimerRef.current = null;
+        }
+        setFeedback(null);
+        setShowXp(false);
+        setLastXp(0);
+        setShowSummary(false);
+        sessionStartTimeRef.current = Date.now();
+    }, []);
+
     const handleStartLevelSession = useCallback(() => {
         const levelToStart = state.selectedLevel || state.currentLevel;
         if (levelToStart) {
-            setFeedback(null);
-            setExerciseResults([]);
-            sessionStartTimeRef.current = Date.now();
+            resetSessionUi();
             startLevelSession(levelToStart, 10);
         }
-    }, [startLevelSession, state.selectedLevel, state.currentLevel]);
+    }, [resetSessionUi, startLevelSession, state.selectedLevel, state.currentLevel]);
+
+    const handleContinueToNextLevel = useCallback(() => {
+        resetSessionUi();
+        startLevelSession(state.currentLevel + 1, 10);
+    }, [resetSessionUi, startLevelSession, state.currentLevel]);
+
+    const handlePracticeMissed = useCallback((signs: string[]) => {
+        resetSessionUi();
+        void startPracticeSession(signs);
+    }, [resetSessionUi, startPracticeSession]);
+
+    const handleResumeSession = useCallback(() => {
+        resetSessionUi();
+        resumeSession();
+    }, [resetSessionUi, resumeSession]);
 
     const handleBackToLevels = useCallback(() => {
         endSession();
         selectLevel(null);
-        setFeedback(null);
-    }, [endSession, selectLevel]);
+        resetSessionUi();  // also stops a pending auto-advance
+    }, [endSession, selectLevel, resetSessionUi]);
 
     const handleEndSession = useCallback(() => {
         endSession();
         selectLevel(null);
-        setFeedback(null);
-    }, [endSession, selectLevel]);
+        resetSessionUi();  // also stops a pending auto-advance
+    }, [endSession, selectLevel, resetSessionUi]);
 
 
     if (showUnlockCelebration && state.justUnlockedLevel) {
@@ -229,7 +256,7 @@ const LearnPageContent: React.FC = () => {
         );
     }
 
-    if (state.isSessionActive && state.currentIndex >= state.exercises.length - 1 && feedback) {
+    if (sessionIsComplete) {
         const nextLevelUnlocked = state.unlockedLevels.includes(state.currentLevel + 1);
         const nextLevelInfo = getLevelById(state.currentLevel + 1);
         const correctCount = exerciseResults.filter(r => r.isCorrect).length;
@@ -312,11 +339,7 @@ const LearnPageContent: React.FC = () => {
                 {/* Actions */}
                 <div className="sc-actions">
                     {nextLevelInfo && nextLevelUnlocked ? (
-                        <button className="sc-actions__primary" onClick={() => {
-                            setExerciseResults([]);
-                            sessionStartTimeRef.current = Date.now();
-                            startLevelSession(state.currentLevel + 1, 10);
-                        }}>
+                        <button className="sc-actions__primary" onClick={handleContinueToNextLevel}>
                             → Continue to Level {state.currentLevel + 1}
                         </button>
                     ) : (
@@ -325,7 +348,7 @@ const LearnPageContent: React.FC = () => {
                         </button>
                     )}
                     {missedSigns.length > 0 && (
-                        <button className="sc-actions__secondary" onClick={handleStartLevelSession}>
+                        <button className="sc-actions__secondary" onClick={() => handlePracticeMissed(missedSigns)}>
                             Practice missed signs
                         </button>
                     )}
@@ -361,7 +384,7 @@ const LearnPageContent: React.FC = () => {
                         End session
                     </button>
                     <span className="session-header__info">Exercise {doneEx + 1} of {totalEx}</span>
-                    <span className="session-header__xp">+{lastXp > 0 ? lastXp : 30} XP</span>
+                    <span className="session-header__xp">+{state.sessionScore} XP</span>
                 </header>
 
                 <main className="learn-page__content">
@@ -401,17 +424,6 @@ const LearnPageContent: React.FC = () => {
                                 signData={signData}
                                 correctAnswer={currentExercise.correctAnswer}
                                 onAnswer={handleAnswer}
-                                disabled={feedback !== null}
-                            />
-                        )}
-
-                        {currentExercise.type === 'camera-practice' && (
-                            <CameraPracticeExercise
-                                key={`${currentExercise.correctAnswer}-${state.currentIndex}`}
-                                targetSign={currentExercise.correctAnswer}
-                                levelId={state.currentLevel}
-                                onComplete={(isCorrect) => handleAnswer(currentExercise.correctAnswer, isCorrect)}
-                                onSkip={handleSkip}
                                 disabled={feedback !== null}
                             />
                         )}
@@ -485,21 +497,16 @@ const LearnPageContent: React.FC = () => {
                                 <h2>Exercise mix</h2>
                                 <table className="presession-mix">
                                     <tbody>
+                                        {/* What generateLevelExercises can produce: the first two at random,
+                                            recall only for signs already known well. No counts: they vary. */}
                                         <tr>
                                             <td className="presession-mix__type">Sign → Word <span>(multiple choice)</span></td>
-                                            <td className="presession-mix__count">×4</td>
                                         </tr>
                                         <tr>
                                             <td className="presession-mix__type">Word → Sign <span>(pick the animation)</span></td>
-                                            <td className="presession-mix__count">×3</td>
                                         </tr>
                                         <tr>
-                                            <td className="presession-mix__type">Camera practice <span>(one-handed letters)</span></td>
-                                            <td className="presession-mix__count">×2</td>
-                                        </tr>
-                                        <tr>
-                                            <td className="presession-mix__type">Free recall <span>(sign it cold)</span></td>
-                                            <td className="presession-mix__count">×1</td>
+                                            <td className="presession-mix__type">Free recall <span>(signs you know well)</span></td>
                                         </tr>
                                     </tbody>
                                 </table>
@@ -545,17 +552,6 @@ const LearnPageContent: React.FC = () => {
                                 <div className="queue-preview__title">
                                     QUEUE PREVIEW · {signCount} signs · ~{estMin} min
                                 </div>
-                                <button
-                                    className="queue-preview__shuffle"
-                                    onClick={handleStartLevelSession}
-                                    disabled={state.isLoading}
-                                    title="Shuffle and start"
-                                >
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                                        <path d="M16 3l4 4-4 4M2 7h18M8 21l-4-4 4-4M22 17H4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                                    </svg>
-                                    Shuffle
-                                </button>
                             </div>
                             <div className="queue-preview__list">
                                 {queueSigns.map(({ sign, status }) => (
@@ -620,7 +616,7 @@ const LearnPageContent: React.FC = () => {
                     getLevelMastery={calculateLevelMastery}
                     getReviewDueCount={getReviewDueCountForLevel}
                     hasResumeSession={hasResumeSession}
-                    onResume={hasResumeSession ? resumeSession : undefined}
+                    onResume={hasResumeSession ? handleResumeSession : undefined}
                 />
             </main>
 

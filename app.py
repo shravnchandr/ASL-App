@@ -1,8 +1,10 @@
 """FastAPI entry point — middleware, routers, static serving, and pipeline init."""
 
+import asyncio
 import os
-import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,26 +16,45 @@ from slowapi.errors import RateLimitExceeded
 from config import get_settings
 from logger import app_logger
 from deps import limiter
-from db import init_db, engine
+from db import init_db, engine, retention_loop
 from cache import init_redis, close_redis
 from middleware import add_security_headers, analytics_tracking_middleware
+from middleware import _background_tasks as _pending_analytics
 from routes import translate_router, feedback_router, admin_router
 
-sys.path.append(os.path.join(os.path.dirname(__file__), "python_code"))
-from asl import build_asl_graph  # noqa: E402
+# One import path for the pipeline package: routes/translate.py also imports
+# python_code.asl, and a second name ("asl") would load every module twice
+from python_code.asl import build_asl_graph
 
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup: init database, Redis cache, and LangGraph. Shutdown: close Redis."""
+    """Startup: init database, Redis cache, and the ASL pipeline. Shutdown: close them."""
     app_logger.info(f"Starting {settings.app_name} in {settings.environment} mode")
     await init_db()
+    retention_task = asyncio.create_task(retention_loop(settings.analytics_retention_days))
     await init_redis()
-    app.state.asl_graph = build_asl_graph()
-    app_logger.info("LangGraph ASL application initialized")
+    # Anonymous requests use the shared key when configured (see routes/translate.py),
+    # so build the pipeline (shared client + grammar context cache) around that key.
+    # In a thread: creating the grammar cache is a blocking Gemini call (up to the
+    # HTTP timeout) and would otherwise stall the event loop during startup
+    app.state.asl_graph = await asyncio.to_thread(
+        build_asl_graph,
+        settings.shared_api_key or settings.google_api_key or None, settings.model_name,
+        time_budget_s=settings.translate_timeout_seconds,
+        use_grammar_cache=settings.enable_grammar_cache,
+    )
+    app_logger.info(f"ASL pipeline initialized (model={settings.model_name})")
     yield
+    retention_task.cancel()
+    # Let pending analytics writes finish before the engine goes away
+    if _pending_analytics:
+        await asyncio.wait(list(_pending_analytics), timeout=5)
+    await asyncio.gather(retention_task, return_exceptions=True)
+    # Deleting the grammar cache is a blocking Gemini call
+    await asyncio.to_thread(app.state.asl_graph.close)
     await close_redis()
     await engine.dispose()
     app_logger.info("Shutting down application")
@@ -55,6 +76,14 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Let cross-origin frontends read quota/backoff info on 429s and successes
+    expose_headers=[
+        "Retry-After",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "X-RateLimit-Scope",
+    ],
 )
 
 # Registered in reverse order: add_security_headers runs first (outermost wrapper)
@@ -76,6 +105,32 @@ app.include_router(feedback_router, prefix=settings.api_prefix)
 app.include_router(admin_router, prefix=settings.api_prefix)
 
 
+# Top-level directories whose missing paths must 404 rather than fall back to
+# index.html — the service worker caches these as data, so an HTML 200 would be
+# cached as JSON — plus the API and build assets, which are never SPA routes.
+_NO_SPA_FALLBACK = frozenset({"sign-data", "models", "api", "assets"})
+
+
+def resolve_spa_path(static_root: Path, full_path: str) -> Optional[Path]:
+    """Map a request path to a file to serve from static_root.
+
+    Returns the file, index.html for client-side routes, or None for a 404.
+    The path param is already percent-decoded, so "..%2f" arrives as "../" —
+    resolving and checking containment keeps requests inside static_root.
+    """
+    root = static_root.resolve()
+    file_path = (root / full_path).resolve()
+    if not file_path.is_relative_to(root):
+        return None
+    if file_path.is_file():
+        return file_path
+    # Checked on the resolved path: "./sign-data/x.json" and a bare "sign-data" too
+    parts = file_path.relative_to(root).parts
+    if parts and parts[0] in _NO_SPA_FALLBACK:
+        return None
+    return root / "index.html"
+
+
 if settings.environment == "production":
     static_path = os.path.join(os.path.dirname(__file__), "dist")
     if os.path.exists(static_path):
@@ -90,15 +145,16 @@ if settings.environment == "production":
             return FileResponse(os.path.join(static_path, "index.html"))
 
         _api_prefix = settings.api_prefix.strip("/") + "/"
+        _static_root = Path(static_path)
 
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str):
             if full_path.startswith(_api_prefix) or full_path.startswith("assets/"):
                 raise HTTPException(status_code=404, detail="Not found")
-            file_path = os.path.join(static_path, full_path)
-            if os.path.exists(file_path) and os.path.isfile(file_path):
-                return FileResponse(file_path)
-            return FileResponse(os.path.join(static_path, "index.html"))
+            file_path = resolve_spa_path(_static_root, full_path)
+            if file_path is None:
+                raise HTTPException(status_code=404, detail="Not found")
+            return FileResponse(file_path)
 
 
 @app.exception_handler(Exception)

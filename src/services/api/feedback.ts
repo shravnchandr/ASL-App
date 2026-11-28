@@ -4,7 +4,7 @@
 
 import axios, { AxiosError } from 'axios';
 import type { FeedbackData, FeedbackResponse, APIError } from '../../types';
-import { apiClient, API_PREFIX } from './client';
+import { apiClient, API_PREFIX, errorDetail } from './client';
 
 function handleFeedbackError(error: unknown): never {
     if (axios.isAxiosError(error)) {
@@ -12,7 +12,7 @@ function handleFeedbackError(error: unknown): never {
         if (axiosError.response?.status === 429) {
             throw new Error('Too many feedback submissions. Please wait a moment.');
         }
-        throw new Error(axiosError.response?.data?.detail || 'Failed to submit feedback.');
+        throw new Error(errorDetail(axiosError.response?.data?.detail, 'Failed to submit feedback.'));
     }
     throw new Error('An unexpected error occurred while submitting feedback.');
 }

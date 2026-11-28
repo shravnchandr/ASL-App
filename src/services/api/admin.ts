@@ -5,7 +5,7 @@
 
 import axios, { AxiosError } from 'axios';
 import type { PaginatedFeedback, AdminStats, AnalyticsOverview, APIError } from '../../types';
-import { apiClient, API_PREFIX } from './client';
+import { apiClient, API_PREFIX, errorDetail } from './client';
 
 function adminHeaders(adminPassword: string) {
     return { 'X-Admin-Password': adminPassword };
@@ -16,7 +16,7 @@ function handleAdminError(error: unknown, fallbackMessage: string): never {
         const axiosError = error as AxiosError<APIError>;
         if (axiosError.response?.status === 401) throw new Error('Invalid admin password');
         if (axiosError.response?.status === 503) throw new Error('Admin access not configured on server');
-        throw new Error(axiosError.response?.data?.detail || fallbackMessage);
+        throw new Error(errorDetail(axiosError.response?.data?.detail, fallbackMessage));
     }
     throw new Error('An unexpected error occurred');
 }

@@ -149,9 +149,17 @@ export interface SignProgress {
 
 export interface Exercise {
     id: string;
-    type: 'sign-to-word' | 'word-to-sign' | 'recall' | 'camera-practice';
+    type: 'sign-to-word' | 'word-to-sign' | 'recall';
     sign: string;
     options?: string[];
     correctAnswer: string;
+}
+
+/** Outcome of one answered exercise; at most one per exercise id per session. */
+export interface ExerciseResult {
+    exerciseId: string;
+    sign: string;
+    isCorrect: boolean;
+    xp: number;
 }
 

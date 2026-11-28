@@ -98,6 +98,10 @@
     background: rgba(251, 249, 244, 0.72);
 }
 
+[data-theme="dark"] .translate-composer__bar {
+    background: var(--md-sys-color-surface-container);
+}
+
 .translate-composer__bar button {
     border: 0;
     background: transparent;
@@ -241,6 +245,13 @@
     cursor: pointer;
     font-family: var(--md-sys-typescale-font-family);
     text-align: left;
+}
+
+.translate-recent__empty {
+    margin: 0;
+    padding: 16px 20px;
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: 14px;
 }
 
 .translate-recent__rows strong {
@@ -1214,6 +1225,16 @@
 /* ═══════════════════════════════════════════════════════════
    TRANSLATE LOADING VIEW  (pipeline progress state)
    ═══════════════════════════════════════════════════════════ */
+
+/* Spinners rotate in CSS (no per-frame React renders); global reduced-motion rule stops them */
+@keyframes tlSpin {
+    to { transform: rotate(360deg); }
+}
+
+.tl-spin {
+    animation: tlSpin 1.4s linear infinite;
+    transform-origin: 50% 50%;
+}
 
 @keyframes tlShimmer {
     0%   { background-position: 200% 0; }

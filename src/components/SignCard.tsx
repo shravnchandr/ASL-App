@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { LEVELS } from '../constants/levels';
 import type { ASLSign } from '../types';
 import type { SignData } from '../types/index';
 import { SignAnimator } from './learn/SignAnimator';
 import { loadSignData } from '../utils/signDataLoader';
+import { signLibraryKey } from '../utils/animationSteps';
 import './SignCard.css';
 
 const LETTER_SHAPES: Record<string, string> = {
@@ -34,6 +35,16 @@ const LETTER_SHAPES: Record<string, string> = {
     X: 'Index finger bent into a hook',
     Y: 'Thumb and pinky extended outward, other fingers curled',
     Z: 'Index finger extended; trace a Z shape in the air',
+    '0': 'All fingers and thumb curved to meet, forming an O',
+    '1': 'Index finger pointing up, palm facing you',
+    '2': 'Index and middle fingers up and spread, palm facing you',
+    '3': 'Thumb, index, and middle fingers extended',
+    '4': 'Four fingers up and spread, thumb folded into the palm',
+    '5': 'All five fingers spread open',
+    '6': 'Pinky touches the thumb tip; other three fingers extended',
+    '7': 'Ring finger touches the thumb tip; other fingers extended',
+    '8': 'Middle finger touches the thumb tip; other fingers extended',
+    '9': 'Index finger touches the thumb tip; other fingers extended',
 };
 
 const StickFigurePlaceholder: React.FC = () => (
@@ -59,8 +70,8 @@ interface SignCardProps {
     totalCount?: number;
 }
 
-function findSignLevel(word: string): number | null {
-    const key = word.toLowerCase().replace(/[\s-]+/g, '_');
+function findSignLevel(key: string | null): number | null {
+    if (!key) return null;
     for (const level of LEVELS) {
         if (level.signs.includes(key)) return level.id;
     }
@@ -70,23 +81,28 @@ function findSignLevel(word: string): number | null {
 export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) => {
     const [guideOpen, setGuideOpen] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(false);
-    const [animData, setAnimData] = useState<SignData | null>(null);
-    const cancelledRef = useRef(false);
+    const [loaded, setLoaded] = useState<{ key: string; data: SignData | null } | null>(null);
 
     const letters = sign.fingerspell_letters ?? [];
-    const signLevel = findSignLevel(sign.word);
-    const isSingleLetter = sign.word.length === 1 && /^[a-zA-Z]$/.test(sign.word);
+    // null for word glosses like the pronoun "I", which must not borrow the letter I
+    const libraryKey = signLibraryKey(sign);
+    const signLevel = findSignLevel(libraryKey);
+    const isSingleLetter = libraryKey !== null && /^[a-z]$/.test(libraryKey);
 
     useEffect(() => {
-        cancelledRef.current = false;
-        const key = sign.word.toLowerCase().replace(/\s+/g, '_');
-        loadSignData(key).then(data => {
-            if (!cancelledRef.current) {
-                setAnimData(data);
-            }
+        // Per load, not a shared ref: when the sign changes, the next effect must
+        // not clear the previous load's cancellation (a late answer for the old
+        // sign would replace the new one's animation)
+        let cancelled = false;
+        if (!libraryKey) return;
+        loadSignData(libraryKey).then(data => {
+            if (!cancelled) setLoaded({ key: libraryKey, data });
         }).catch(() => { /* no-op */ });
-        return () => { cancelledRef.current = true; };
-    }, [sign.word]);
+        return () => { cancelled = true; };
+    }, [libraryKey]);
+
+    // Only data loaded for this card's own sign; never a previous sign's animation
+    const animData = loaded && loaded.key === libraryKey ? loaded.data : null;
 
     const hasLinks = (signLevel !== null || isSingleLetter) || (sign.is_fingerspelled && letters.length > 0);
 
@@ -111,7 +127,10 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
                 {/* Badge row + counter */}
                 <div className="sign-card__meta-row">
                     {sign.kb_verified
-                        ? <span className="sign-card__badge sign-card__badge--verified">verified</span>
+                        ? <span
+                            className="sign-card__badge sign-card__badge--verified"
+                            title="Hand shape, location, movement and facial expression come from the verified sign reference. The short description is AI-written."
+                        >verified</span>
                         : !sign.is_fingerspelled && <span className="sign-card__badge sign-card__badge--ai">AI generated</span>
                     }
                     {sign.is_fingerspelled && (
@@ -136,6 +155,9 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
                     <span><span className="sign-card__meta-key">Hand</span> {sign.hand_shape}</span>
                     <span><span className="sign-card__meta-key">Where</span> {sign.location}</span>
                     <span><span className="sign-card__meta-key">Move</span> {sign.movement}</span>
+                    {sign.non_manual_markers && (
+                        <span><span className="sign-card__meta-key">Face</span> {sign.non_manual_markers}</span>
+                    )}
                 </div>
 
                 {/* Links & guides toggle — only shown when there's something to show */}

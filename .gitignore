@@ -61,6 +61,7 @@ logs/
 .coverage.*
 htmlcov/
 .pytest_cache/
+.ruff_cache/
 .tox/
 *.cover
 *.py,cover
@@ -88,6 +89,10 @@ saved_models/
 *.pth
 *.pkl
 *.onnx
+# The phrase-mode models are served to the browser, so they ship with the app
+# (vite.config.ts reads every bundle: a missing one fails the build)
+!public/models/sign-phrases/sign_ctc.onnx
+!public/models/sign-phrases/*/sign_ctc.onnx
 
 # Python training/experiment scripts (local development only)
 alphabet_translate/
@@ -99,3 +104,6 @@ python_code/download_signing_savvy.py
 *.h5
 *.keras
 checkpoint/
+
+# Playwright output
+test-results/

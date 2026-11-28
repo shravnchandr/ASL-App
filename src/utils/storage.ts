@@ -1,4 +1,5 @@
-import type { SignProgress, Exercise } from '../types';
+import type { SignProgress, Exercise, ExerciseResult } from '../types';
+import { getLevelById } from '../constants/levels';
 
 const STORAGE_KEYS = {
     SEARCH_HISTORY: 'asl_search_history',
@@ -19,6 +20,25 @@ export interface ActiveSessionData {
     currentIndex: number;
     levelId: number;
     sessionScore: number;
+    /** Answered exercises; lets resume skip already-rewarded exercises. Absent in older saves. */
+    results?: ExerciseResult[];
+}
+
+const EXERCISE_TYPES: ReadonlySet<string> = new Set(['sign-to-word', 'word-to-sign', 'recall']);
+const SIGN_KEY = /^[a-z0-9_]+$/i;
+
+function isValidExercise(e: Exercise): boolean {
+    if (!e || typeof e.id !== 'string' || typeof e.sign !== 'string' || !SIGN_KEY.test(e.sign)) return false;
+    if (!EXERCISE_TYPES.has(e.type) || typeof e.correctAnswer !== 'string') return false;
+    if (e.options === undefined) return e.type === 'recall';
+    return Array.isArray(e.options)
+        && e.options.every(o => typeof o === 'string' && SIGN_KEY.test(o))
+        && e.options.includes(e.correctAnswer);
+}
+
+function isValidResult(r: ExerciseResult): boolean {
+    return !!r && typeof r.exerciseId === 'string' && typeof r.sign === 'string'
+        && typeof r.isCorrect === 'boolean' && typeof r.xp === 'number' && r.xp >= 0;
 }
 
 interface LearningStats {
@@ -38,14 +58,64 @@ interface LevelProgressData {
     currentLevel: number;
 }
 
+/**
+ * Stored values can be valid JSON of the wrong shape (edited by hand, another
+ * version, a half-written save). Readers fall back to defaults instead of
+ * handing a wrong type to the app.
+ */
+function readJson(key: string): unknown {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw === null ? undefined : JSON.parse(raw);
+    } catch {
+        return undefined;
+    }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const finiteOr = (v: unknown, fallback: number, min = 0): number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min ? v : fallback;
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}/;
+
+/**
+ * A stored progress entry with every field the readers and the SM-2 update use
+ * brought to its declared type. Entries without valid counts are dropped (null);
+ * a damaged scheduling field falls back to its starting value.
+ */
+function toSignProgress(v: unknown): SignProgress | null {
+    if (!isRecord(v)) return null;
+    const counts = [v.timesStudied, v.timesCorrect, v.mastery];
+    if (!counts.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0)) return null;
+    return {
+        timesStudied: v.timesStudied as number,
+        timesCorrect: v.timesCorrect as number,
+        mastery: v.mastery as number,
+        lastStudied: typeof v.lastStudied === 'string' ? v.lastStudied : '',
+        easeFactor: finiteOr(v.easeFactor, 2.5, 1.3),
+        interval: finiteOr(v.interval, 0),
+        repetitions: finiteOr(v.repetitions, 0),
+        nextReview: typeof v.nextReview === 'string' && ISO_DAY.test(v.nextReview) ? v.nextReview : '',
+    };
+}
+
+/**
+ * A calendar day in the user's own time zone (YYYY-MM-DD), `offsetDays` from today.
+ * Streaks and reviews follow the user's day: toISOString() gives the UTC day,
+ * which in New York turns over at 7 pm.
+ */
+export function localDay(offsetDays = 0, now = new Date()): string {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export const storage = {
     getSearchHistory(): string[] {
-        try {
-            const history = localStorage.getItem(STORAGE_KEYS.SEARCH_HISTORY);
-            return history ? JSON.parse(history) : [];
-        } catch {
-            return [];
-        }
+        const history = readJson(STORAGE_KEYS.SEARCH_HISTORY);
+        return Array.isArray(history) ? history.filter((q): q is string => typeof q === 'string') : [];
     },
 
     addToSearchHistory(query: string): void {
@@ -67,12 +137,10 @@ export const storage = {
     },
 
     getFavorites(): Array<{ query: string; timestamp: number }> {
-        try {
-            const favorites = localStorage.getItem(STORAGE_KEYS.FAVORITES);
-            return favorites ? JSON.parse(favorites) : [];
-        } catch {
-            return [];
-        }
+        const favorites = readJson(STORAGE_KEYS.FAVORITES);
+        if (!Array.isArray(favorites)) return [];
+        return favorites.filter((f): f is { query: string; timestamp: number } =>
+            isRecord(f) && typeof f.query === 'string' && typeof f.timestamp === 'number');
     },
 
     addFavorite(query: string): void {
@@ -160,12 +228,15 @@ export const storage = {
     },
 
     getLearningProgress(): Record<string, SignProgress> {
-        try {
-            const progress = localStorage.getItem(STORAGE_KEYS.LEARNING_PROGRESS);
-            return progress ? JSON.parse(progress) : {};
-        } catch {
-            return {};
+        const progress = readJson(STORAGE_KEYS.LEARNING_PROGRESS);
+        if (!isRecord(progress)) return {};
+        // Drop only the damaged entries; the rest of the progress survives
+        const valid: Record<string, SignProgress> = {};
+        for (const [sign, entry] of Object.entries(progress)) {
+            const clean = toSignProgress(entry);
+            if (clean) valid[sign] = clean;
         }
+        return valid;
     },
 
     getSignProgress(sign: string): SignProgress | null {
@@ -214,9 +285,7 @@ export const storage = {
             existing.easeFactor = existing.easeFactor + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02));
             existing.easeFactor = Math.max(1.3, existing.easeFactor);
 
-            const next = new Date();
-            next.setDate(next.getDate() + existing.interval);
-            existing.nextReview = next.toISOString().split('T')[0];
+            existing.nextReview = localDay(existing.interval);
 
             // Mastery = 80% accuracy weight + 20% repetition confidence
             const accuracy = existing.timesStudied >= 3
@@ -238,7 +307,7 @@ export const storage = {
      */
     getSignsDueForReview(): string[] {
         const progress = this.getLearningProgress();
-        const today = new Date().toISOString().split('T')[0];
+        const today = localDay();
         return Object.entries(progress)
             .filter(([, p]) => p.nextReview && p.nextReview <= today)
             .sort(([, a], [, b]) => (a.nextReview || '').localeCompare(b.nextReview || ''))
@@ -246,22 +315,18 @@ export const storage = {
     },
 
     getLearningStats(): LearningStats {
-        try {
-            const stats = localStorage.getItem(STORAGE_KEYS.LEARNING_STATS);
-            return stats ? JSON.parse(stats) : {
-                totalXP: 0,
-                level: 1,
-                streak: 0,
-                lastActivityDate: '',
-            };
-        } catch {
-            return {
-                totalXP: 0,
-                level: 1,
-                streak: 0,
-                lastActivityDate: '',
-            };
-        }
+        const stats = readJson(STORAGE_KEYS.LEARNING_STATS);
+        const s = isRecord(stats) ? stats : {};
+        const lastActivityDate = typeof s.lastActivityDate === 'string' ? s.lastActivityDate : '';
+        // A streak survives only while the last activity was today or yesterday;
+        // the stored number is only updated by the next activity
+        const alive = lastActivityDate === localDay() || lastActivityDate === localDay(-1);
+        return {
+            totalXP: finiteOr(s.totalXP, 0),
+            level: finiteOr(s.level, 1, 1),
+            streak: alive ? finiteOr(s.streak, 0) : 0,
+            lastActivityDate,
+        };
     },
 
     addXP(amount: number): LearningStats {
@@ -269,8 +334,8 @@ export const storage = {
             const stats = this.getLearningStats();
             stats.totalXP += amount;
             stats.level = Math.floor(stats.totalXP / 100) + 1;
-            const today = new Date().toISOString().split('T')[0];
-            const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+            const today = localDay();
+            const yesterday = localDay(-1);
 
             if (stats.lastActivityDate === yesterday) {
                 stats.streak += 1;
@@ -288,18 +353,13 @@ export const storage = {
     },
 
     getLearningSettings(): LearningSettings {
-        try {
-            const settings = localStorage.getItem(STORAGE_KEYS.LEARNING_SETTINGS);
-            return settings ? JSON.parse(settings) : {
-                animationSpeed: 1,
-                difficulty: 'beginner',
-            };
-        } catch {
-            return {
-                animationSpeed: 1,
-                difficulty: 'beginner',
-            };
-        }
+        const settings = readJson(STORAGE_KEYS.LEARNING_SETTINGS);
+        const s = isRecord(settings) ? settings : {};
+        return {
+            animationSpeed: typeof s.animationSpeed === 'number' && Number.isFinite(s.animationSpeed) && s.animationSpeed > 0
+                ? s.animationSpeed : 1,
+            difficulty: s.difficulty === 'intermediate' || s.difficulty === 'all' ? s.difficulty : 'beginner',
+        };
     },
 
     setLearningSettings(settings: Partial<LearningSettings>): void {
@@ -318,24 +378,23 @@ export const storage = {
             localStorage.removeItem(STORAGE_KEYS.LEARNING_STATS);
             localStorage.removeItem(STORAGE_KEYS.LEARNING_SETTINGS);
             localStorage.removeItem(STORAGE_KEYS.LEVEL_PROGRESS);
+            localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
         } catch (error) {
             console.error('Failed to clear learning data:', error);
         }
     },
 
     getLevelProgress(): LevelProgressData {
-        try {
-            const data = localStorage.getItem(STORAGE_KEYS.LEVEL_PROGRESS);
-            return data ? JSON.parse(data) : {
-                unlockedLevels: [1],
-                currentLevel: 1,
-            };
-        } catch {
-            return {
-                unlockedLevels: [1],
-                currentLevel: 1,
-            };
-        }
+        const data = readJson(STORAGE_KEYS.LEVEL_PROGRESS);
+        const d = isRecord(data) ? data : {};
+        const unlocked = Array.isArray(d.unlockedLevels)
+            ? d.unlockedLevels.filter((id): id is number => typeof id === 'number' && !!getLevelById(id))
+            : [];
+        const unlockedLevels = unlocked.includes(1) ? unlocked : [1, ...unlocked];
+        return {
+            unlockedLevels,
+            currentLevel: typeof d.currentLevel === 'number' && getLevelById(d.currentLevel) ? d.currentLevel : 1,
+        };
     },
 
     unlockLevel(levelId: number): void {
@@ -399,13 +458,18 @@ export const storage = {
             const parsed = JSON.parse(data) as ActiveSessionData;
             // Structural validation — reject corrupted or tampered entries
             if (
+                !parsed ||
                 !Array.isArray(parsed.exercises) ||
-                typeof parsed.currentIndex !== 'number' ||
-                typeof parsed.levelId !== 'number' ||
+                parsed.exercises.length === 0 ||
+                !parsed.exercises.every(isValidExercise) ||
+                !Number.isInteger(parsed.currentIndex) ||
+                parsed.currentIndex < 0 ||
+                parsed.currentIndex >= parsed.exercises.length ||
+                !Number.isInteger(parsed.levelId) ||
+                !getLevelById(parsed.levelId) ||
                 typeof parsed.sessionScore !== 'number' ||
-                parsed.exercises.some(
-                    e => typeof e.sign !== 'string' || !/^[a-z0-9_]+$/i.test(e.sign)
-                )
+                parsed.sessionScore < 0 ||
+                (parsed.results !== undefined && (!Array.isArray(parsed.results) || !parsed.results.every(isValidResult)))
             ) {
                 localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
                 return null;

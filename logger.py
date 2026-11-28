@@ -16,6 +16,10 @@ def setup_logging():
     # Remove default handler
     logger.remove()
 
+    # Diagnose mode prints local variable values in tracebacks (API keys,
+    # phrase text), so it is never enabled in production, whatever the format
+    is_production = settings.environment == "production"
+
     if settings.log_format == "json":
         # Production: JSON formatted logs
         logger.add(
@@ -34,11 +38,12 @@ def setup_logging():
             level=settings.log_level,
             colorize=True,
             backtrace=True,
-            diagnose=True,
+            diagnose=not is_production,
         )
 
-    # Also log to file in production
-    if settings.environment == "production":
+    # Optional file log. Off by default: hosts like Cloud Run collect stdout, and
+    # their filesystem is in memory, so files would use the container's RAM.
+    if settings.log_to_file:
         logger.add(
             "logs/asl_api_{time:YYYY-MM-DD}.log",
             rotation="00:00",  # Rotate daily
@@ -46,6 +51,7 @@ def setup_logging():
             compression="zip",
             level=settings.log_level,
             serialize=True,
+            diagnose=False,
         )
 
     logger.info(f"Logging configured for {settings.environment} environment")

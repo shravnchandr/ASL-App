@@ -4,9 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-ASL Dictionary is a full-stack web application that translates English phrases into detailed American Sign Language (ASL) descriptions using Google Gemini AI. The app uses a React TypeScript frontend with a custom calm design system and a FastAPI Python backend with a direct google-genai SDK pipeline for AI workflow orchestration.
+ASL Dictionary is a full-stack web application that translates English phrases into detailed American Sign Language (ASL) descriptions using Google Gemini AI. The app uses a React TypeScript frontend with a custom calm design system and a FastAPI Python backend with a direct google-genai SDK pipeline for AI workflow orchestration. It also has a learning module with animated signs and two in-browser camera modes: fingerspelling recognition (Letters) and an experimental continuous-signing model (Phrases).
 
 ## Development Commands
+
+### Python Dependencies
+
+`pyproject.toml` is the single source of truth; `uv.lock` pins the full tree. `requirements.txt` (runtime, used by the Docker image) and `requirements-dev.txt` (runtime + test tools, used by CI) are **generated** from the lock: never edit them by hand. After changing dependencies:
+
+```bash
+uv lock
+uv export --no-dev --no-emit-project --format requirements-txt > requirements.txt
+uv export --no-emit-project --format requirements-txt > requirements-dev.txt
+```
+
+CI runs `uv lock --check` and diffs both exports, failing on drift. Optional sets: `uv sync --extra semantic` (sentence-transformers for `ENABLE_SEMANTIC_LOOKUP`), `uv sync --group training` (torch, scikit-learn, pandas for `alphabet_translate/` and `python_code/convert_*.py`). Landmark extraction keeps its own Python 3.11 venv (see "Extraction Environment Setup").
 
 ### Local Development (Requires TWO terminals)
 
@@ -42,7 +54,9 @@ ENVIRONMENT=production python app.py
 ### Docker
 
 ```bash
-# Development with docker-compose (both services)
+# Development with docker-compose (both services). SQLite lives in the asl-data
+# volume (a directory, for WAL's -wal/-shm files); the frontend container has its
+# own node_modules volume (the host's has macOS binaries)
 docker-compose up
 
 # Production build
@@ -52,7 +66,11 @@ docker run -p 8000:8000 -e GOOGLE_API_KEY=your_key asl-dictionary
 
 ### Deployment
 
-Production deployment uses Render.com with automatic deploys via `render.yaml`. Push to `main` branch triggers auto-deployment.
+The app is **not currently deployed** (taken offline in November 2026). The planned host is **Google Cloud Run + Neon Postgres, both on free tiers**, until there are real users; the steps are in README.md ("Hosting on Cloud Run").
+
+- `scripts/deploy-cloudrun.sh` (`PROJECT_ID=... scripts/deploy-cloudrun.sh`): `gcloud run deploy --source .` (Cloud Build builds the Dockerfile; `.gcloudignore` keeps everything git ignores out of the upload), scale to zero, **`--max-instances 1`** (rate limits, admin lockout and the translation cache are per-container memory), secrets `google-api-key`, `database-url`, `admin-password`, `ip-hash-salt` from Secret Manager, and `TRUSTED_PROXY_NETWORKS` with `169.254.0.0/16` added for Cloud Run's front end. That range is not yet confirmed on a live deploy: if the logs show "Ignoring X-Forwarded-For from untrusted peer", all visitors share one quota
+- The image listens on `$PORT` (Cloud Run sets it; 8000 otherwise)
+- Don't use SQLite on Cloud Run: containers are replaced freely, so the daily quota would reset. `scripts/check_database.py` runs every query the app makes against `DATABASE_URL` and removes its rows; run it against a new database before deploying. It has not yet been run against Postgres
 
 ## Architecture Overview
 
@@ -75,15 +93,16 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
 
 **Shared Dependencies:** `deps.py`
 - Single `Limiter` instance imported by both `app.py` and all route modules (avoids duplication)
+- `get_real_ip()` takes the client IP from the **right** end of `X-Forwarded-For` (every copy of the header, joined in order: a proxy may add its own header rather than extend the client's) (`TRUSTED_PROXY_HOPS` entries from the end, default 1 for a single load balancer). The leftmost entries are client-supplied and spoofable — never use them for rate limiting or quotas. The header is only honoured when the socket peer is in `TRUSTED_PROXY_NETWORKS` (private ranges by default); otherwise, or when the chain is shorter than the hop count or unparseable, the peer address is used. A one-time warning is logged when an untrusted peer sends the header — if that appears behind a real proxy, add the load balancer's range.
 
 **Middleware:** `middleware.py`
-- `add_security_headers` — CSP (production only), HSTS, X-Frame-Options, X-Content-Type-Options. **CSP must include `cdn.jsdelivr.net` in `script-src`, `connect-src`, and `worker-src` for MediaPipe WASM to load, plus `'wasm-unsafe-eval'` in `script-src` and `blob:` in `worker-src`.** Missing any of these directives silently breaks the camera page in production.
-- `analytics_tracking_middleware` — records page views to the Analytics table in the background
+- `add_security_headers` — CSP (production only; also `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, `form-action 'self'`), HSTS (production only), `Referrer-Policy: strict-origin-when-cross-origin`, `X-XSS-Protection: 0`, X-Frame-Options, X-Content-Type-Options. The CSP allows Google Fonts (`fonts.googleapis.com` in `style-src`, `fonts.gstatic.com` in `font-src`); without them production falls back to system fonts. **CSP must include `cdn.jsdelivr.net` in `script-src`, `connect-src`, and `worker-src` for MediaPipe WASM to load, plus `'wasm-unsafe-eval'` in `script-src` and `blob:` in `worker-src`.** Missing any of these directives silently breaks the camera page in production.
+- `analytics_tracking_middleware` — records **successful GET navigations only** (no `/api`, `/assets`, `/sign-data`, `/models`, or file paths like `sw.js`) to the Analytics table in the background; drops events when 50 writes are already pending. `retention_loop` (started in `app.py` lifespan) deletes analytics older than `ANALYTICS_RETENTION_DAYS` (90) and quota rows older than yesterday
 - Both are registered in `app.py` via `app.middleware("http")(fn)`
 
 **Routes:** `routes/` package
 - `routes/models.py` — Pydantic request/response models (TranslateRequest, SignResponse, FeedbackRequest, …)
-- `routes/translate.py` — `POST /translate` (pipeline invocation, caching, shared-key rate limiting), `GET /rate-limit`
+- `routes/translate.py` — `POST /translate` (pipeline invocation, caching, daily quota for server-funded requests), `GET /rate-limit`
 - `routes/feedback.py` — `POST /feedback`, `POST /feedback/general`, `GET /feedback/stats`
 - `routes/admin.py` — `GET/DELETE /admin/feedback`, `GET /admin/stats`, `GET /admin/analytics/*`
 - Included in `app.py` via `app.include_router(router, prefix=settings.api_prefix)`
@@ -99,19 +118,20 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
 - `db/models.py` — `Feedback` and `Analytics` ORM models
 - `db/crud/feedback.py` — `create_feedback`, `get_feedback_stats`, `get_paginated_feedback`, `get_recent_feedback`
 - `db/crud/analytics.py` — `create_analytics_event`, `get_unique_users_count`, `check_shared_key_rate_limit`, and all aggregation queries
-- IP addresses are hashed (SHA-256) for privacy; two feedback types: "translation" and "general"
-- **Currently using SQLite in production** (switched from PostgreSQL when Render trial expired)
-- SQLite file: `asl_feedback.db` — note Render's filesystem is **ephemeral**, so data resets on each deploy
-- All queries use `func.date()` and SQLite-compatible syntax — no code changes needed to switch back
-- To re-enable PostgreSQL: set `DATABASE_URL=postgresql+asyncpg://...` in `render.yaml` and uncomment the `databases:` block
+- IP addresses are hashed for privacy via `hash_ip()` — HMAC-SHA256 keyed by `IP_HASH_SALT` (plain SHA-256 if unset, which is reversible; a warning is logged in production). Two feedback types: "translation" and "general"
+- SQLite by default (`PRAGMA synchronous=NORMAL` is set on every pooled connection by a connect hook; WAL is set once and persists). SQLite file: `asl_feedback.db` — on a host without a persistent disk, data resets on each deploy (a warning is logged in production)
+- Queries are written to work on both SQLite and PostgreSQL (`func.date()`, `extract`, `ON CONFLICT ... RETURNING`); timestamps are naive UTC (asyncpg rejects aware datetimes for these columns)
+- PostgreSQL pools use `pool_pre_ping` and a 300 s `pool_recycle`: Neon's free plan suspends after ~5 min idle and drops connections, which a warm container would otherwise hit. `create_analytics_event` cuts strings to their column lengths (PostgreSQL rejects longer values; SQLite doesn't check)
+- To use PostgreSQL: set `DATABASE_URL` to the host's URL. `Settings.fix_postgres_url` turns `postgres://`/`postgresql://` into `postgresql+asyncpg://` and, because SQLAlchemy passes query parameters to `asyncpg.connect()` as keywords, rewrites `sslmode` to asyncpg's `ssl` and drops `channel_binding` (Neon's strings have both; unconverted, startup fails). Covered by `tests/test_config.py`. With Neon use the direct host, not `-pooler`
 
 **AI Workflow:** `python_code/asl/` package
 - `asl/schemas.py` — Pydantic models (`DescriptionSchema`, `SentenceDescriptionSchema`, `GrammarPlanSchema`) and `ASLState` TypedDict
 - `asl/knowledge_base.py` — KB loading, exact lookup, optional semantic lookup (`_build_knowledge_context`, `_extract_fs_glosses`, `_get_kb_matched_words`)
-- `asl/pipeline.py` — **active implementation**: `ASLPipeline` class with `.invoke()`, `build_asl_graph()` factory. Uses `google-genai` SDK directly (no LangChain/LangGraph) for ~120MB RAM savings on Render Starter. Two-agent logic: Grammar Agent → Translation Agent. Key internals:
-  - **Context cache**: `_try_create_grammar_cache()` uploads `_GRAMMAR_SYSTEM_PROMPT` to Gemini at startup with 24h TTL; `_can_use_grammar_cache(api_key)` bypasses it for custom API key requests; stale cache triggers recreation automatically. **Changing `_GRAMMAR_SYSTEM_PROMPT` invalidates the cache** — it recreates on the next request automatically.
-  - **Retry logic**: `_gemini_with_retry(fn, *args, **kwargs)` wraps every `generate_content` call; retries up to 3 times on 503/429/overloaded errors with exponential backoff (2s → 4s → 8s). Non-transient errors (auth, not-found) are re-raised immediately.
-  - **Token tracking**: `_usage_counts()` extracts prompt/cached/thinking/output counts from every response; `_PipelineStats` dataclass accumulates lifetime totals; `get_stats()` returns cache hit rate and token breakdown; `_log_usage()` prints per-agent counts to stdout
+- `asl/pipeline.py` — **active implementation**: `ASLPipeline` class with `.invoke()`, `build_asl_graph()` factory. Uses `google-genai` SDK directly (no LangChain/LangGraph) for ~120MB RAM savings on small (512MB) hosts. Two-agent logic: Grammar Agent → Translation Agent. Key internals:
+  - **Context cache (off by default, `ENABLE_GRAMMAR_CACHE=true` to opt in)**: an explicit cache is billed for every hour it exists, each container start would create a new 24 h one, and the prompt is only ~1.4k tokens (Gemini 2.5 already discounts repeated prefixes implicitly), so at low traffic with scale-to-zero it costs more than it saves; free-tier keys may not be able to create one at all. When on: `_try_create_grammar_cache()` uploads `_GRAMMAR_SYSTEM_PROMPT` to Gemini at startup with 24h TTL, and `close()` (on shutdown, in a worker thread) deletes it; `_can_use_grammar_cache(api_key)` bypasses it for custom API key requests; stale cache triggers recreation automatically. Only errors that mention the cache count as stale (`_is_stale_cache_error`; a bare `INVALID_ARGUMENT` doesn't). A failed creation is retried after `_GRAMMAR_CACHE_RETRY_S` (10 min) by the next server-key request, instead of never. **Changing `_GRAMMAR_SYSTEM_PROMPT` invalidates the cache** — it recreates on the next request automatically.
+  - **Retry logic**: `_gemini_with_retry(fn, *args, _deadline=None, **kwargs)` wraps every `generate_content` call; up to 3 attempts for transient errors (`_is_transient`: any `genai.errors.ServerError` (5xx), a 429 `ClientError`, any `httpx.TransportError` such as a timeout, or the old message phrases as a fallback), with jittered exponential backoff (~1–2 s, ~2–4 s). Other errors are re-raised immediately. `_deadline` is the request's budget: `ASLPipeline(time_budget_s=TRANSLATE_TIMEOUT_SECONDS)` sets it per `invoke`, and no call starts or retry waits past it, so a request the route has abandoned (its thread can't be cancelled) stops instead of holding a worker slot.
+  - **Empty answers**: `_response_json()` turns a blocked or empty response (`response.text` is None) into a `ValueError` naming the finish reason; JSON fences are stripped case-insensitively.
+  - **Token tracking**: `_usage_counts()` extracts prompt/cached/thinking/output counts from every response; `_PipelineStats` dataclass accumulates lifetime totals under `_stats_lock` (several worker threads add at once); `get_stats()` returns a consistent snapshot of cache hit rate and token breakdown; `_log_usage()` prints per-agent counts to stdout
   - **`_run_grammar_agent`** is an instance method (not module-level) so it can access the cache handle on `self`
   - **Thread-safe key passing**: `invoke(state, api_key=None)` accepts the key directly; `_make_client(api_key)` uses it per-call. No `os.environ` mutation — concurrent requests with different keys cannot interfere
 - `asl/cli.py` — interactive CLI for local testing (`python -m python_code.asl.cli`)
@@ -119,8 +139,10 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
   1. **Grammar Agent**: Applies 11 ASL grammar rules — TTC structure, function-word omission, negation placement, topicalization, wh-question formation, yes/no questions, conditionals, verb directionality, aspect, classifiers, and **numbers** (years split as 2-digit chunks e.g. `2030 → 20 30`; phone/zip/serial numbers fingerspelled digit-by-digit; quantities and ages use number signs; money uses number + DOLLAR/CENT; never `fs-` on years or plain quantities)
   2. **Translation Agent**: Generates a plain-English `simple_description` (shown upfront on the sign card) plus detailed sign descriptions using structured output (`response_mime_type="application/json"`, `response_schema=SentenceDescriptionSchema`), grounded by the verified sign knowledge base. Also identifies proper nouns and sets `is_fingerspelled=true` + `fingerspell_letters` on those signs
 - Uses Google Gemini 2.5 Flash model via `google-genai` SDK
-- `ASLPipeline` instance built at startup and stored in `app.state.asl_graph`; `__init__` also creates the Gemini context cache for `_GRAMMAR_SYSTEM_PROMPT`
-- Invoked via `await asyncio.to_thread(asl_graph.invoke, {"english_input": text})` — runs in a thread pool to avoid blocking the async event loop
+- `ASLPipeline` instance built at startup (in a worker thread: creating the context cache, when enabled, is a blocking Gemini call) and stored in `app.state.asl_graph`; with `ENABLE_GRAMMAR_CACHE` on, `__init__` also creates the Gemini context cache for `_GRAMMAR_SYSTEM_PROMPT`. Shutdown waits up to 5 s for pending analytics writes before disposing the engine
+- Invoked via `_run_pipeline()` in `routes/translate.py`: `asyncio.to_thread(asl_graph.invoke, ...)` behind a semaphore (`MAX_CONCURRENT_TRANSLATIONS`, 4) with a total budget (`TRANSLATE_TIMEOUT_SECONDS`, 55 → 503). Identical concurrent server-key requests share one run (custom-key requests never do). At most `MAX_QUEUED_TRANSLATIONS` (16) distinct jobs may wait for a slot (else immediate 503); a job whose callers have all timed out is cancelled before it starts, so abandoned (refunded) requests never reach Gemini
+- The pipeline reuses one `genai.Client` for the server key (closed on shutdown); custom-key clients are created per request and closed. Each HTTP call has a 25s timeout. The model comes from `Settings.model_name` (`MODEL_NAME` env)
+- Expired grammar cache: `_refresh_grammar_cache()` recreates it once under a lock and the retry uses the **new** cache name
 - **Modifying prompts**: edit `_GRAMMAR_SYSTEM_PROMPT` and `_run_instructor_agent()` in `asl/pipeline.py`. **Note**: changing `_GRAMMAR_SYSTEM_PROMPT` requires restarting the app to recreate the context cache with the new content
 
 **Sign Knowledge Base:** `python_code/sign_knowledge_base.json`
@@ -128,27 +150,38 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
 - Sourced from Lifeprint/ASLU (Bill Vicars) and Gallaudet conventions
 - Loaded once at module startup into `SIGN_KNOWLEDGE_BASE` dict
 - `_build_knowledge_context()` extracts glosses from the Grammar Agent's output, looks up matches, and injects verified descriptions directly into the Translation Agent's system prompt
-  - **Exact lookup first**: case-insensitive, handles hyphenated compounds (`THANK-YOU → thank_you`)
+  - **Exact lookup first**: case-insensitive, handles hyphenated compounds (`THANK-YOU → thank_you`) and digit glosses (`3 → three`, 1–10)
   - **Alphabet guard**: Single-letter KB keys (a-z) are collected into `_ALPHABET_KEYS` frozenset and **only match `fs-` prefixed glosses** (fingerspelling). Bare single-letter glosses like "I" (pronoun) or "A" (article) are routed to the "Signs to generate" section so the LLM describes the word sign, not the alphabet handshape. This prevents homograph collisions across all 26 letters.
   - **Translation Agent context-awareness**: The system prompt includes a `CRITICAL: CONTEXT-AWARE SIGN DESCRIPTIONS` section instructing the LLM that bare glosses are words/concepts, not alphabet letters. Includes explicit examples (e.g. "I" = pointing at chest, not pinky-up handshape).
-  - **Semantic fallback** (opt-in): if exact match fails, `_semantic_lookup()` uses cosine similarity against embeddings of all 100 KB keys (via `all-MiniLM-L6-v2`) to resolve synonyms (e.g. `GLAD → happy`, `AUTOMOBILE → car`). Threshold: 0.60. Matched key and similarity score are logged and annotated in the prompt. Semantic matches to alphabet keys are also guarded.
-  - **Disabled by default** — loading `sentence-transformers` + `numpy` uses ~200MB of RAM, which exceeds Render Starter (512MB total). Enable with `ENABLE_SEMANTIC_LOOKUP=true` on plans with >700MB available. Both packages are excluded from `requirements.txt` by default; uncomment them to enable.
+  - **Semantic fallback** (opt-in): if exact match fails, `_semantic_lookup()` uses cosine similarity against embeddings of the KB's word keys (single letters are left out of the index, since a match to one is always discarded) via `all-MiniLM-L6-v2` to suggest synonyms (e.g. `GLAD → happy`). Threshold: 0.60. Similarity also pairs opposites and relatives (FATHER ~ mother, NO ~ yes), so semantic matches go in a separate **"POSSIBLY RELATED SIGNS (hints only)"** prompt section, never under "VERIFIED SIGN DESCRIPTIONS"; the threshold has not been re-measured.
+  - **Disabled by default** — loading `sentence-transformers` + `numpy` uses ~200MB of RAM, which exceeds a 512MB host. Enable with `ENABLE_SEMANTIC_LOOKUP=true` on plans with >700MB available. Both packages live in the `semantic` extra in `pyproject.toml` (not in the default image): add them with `uv sync --extra semantic` locally, or export with `--extra semantic` for a deploy that enables it.
   - When enabled, `numpy` is imported lazily (inside the `if ENABLE_SEMANTIC_LOOKUP` block), not at module level. Embeddings are computed once at startup from `SIGN_KNOWLEDGE_BASE` keys and held in a numpy array (`_KB_EMBEDDINGS`) — no vector database needed
 - Signs not in the knowledge base are explicitly flagged for LLM generation; matched signs (exact or semantic) instruct the LLM to copy descriptions faithfully
+- **`kb_verified` is server-computed only.** Gemini receives `GeneratedSentenceSchema` (no provenance field). `_postprocess_signs()` sets `kb_verified=True` only for **exact** KB matches and overwrites `hand_shape`/`location`/`movement`/`non_manual_markers` with the KB entry; `simple_description` stays model-written. Semantic matches are prompt hints only and are never marked verified. The same step rejects an empty sign list and makes spelling fields consistent: a verified sign is never fingerspelled, and a model-flagged proper noun is spelled from its own word. Before it, `_align_signs()` puts the signs in gloss order (one per gloss; extras dropped, a repeated gloss reuses its sign) and returns **(gloss, sign) pairs**: `_postprocess_signs` decides fingerspelling and KB verification from each sign's own gloss, never from the word the model wrote (so `MAY fs-MAY` keeps the verified month, and `#YES` finds `yes` when the model wrote `YES`). `_fs_characters` folds accents (`JOSÉ → J O S E`); an `fs-` gloss with nothing spellable (another script) is shown as a word, not as empty letters; a gloss with no sign triggers **one** corrective model call, and if it is still missing the request fails (refunded, never cached)
+
+**Logging:** `logger.py` — loguru. `diagnose` (local variable values in tracebacks) must stay off for **every** sink in production, whatever `LOG_FORMAT` is; `tests/test_logging.py` checks this with a synthetic secret. Logs go to stdout only unless `LOG_TO_FILE=true` (daily files under `logs/`): Cloud Run collects stdout and its filesystem is in memory
 
 **Caching:** `cache.py`
 - Dual-layer caching: Redis (when available) + in-memory LRU fallback
 - `_MemoryCache` class: OrderedDict-based LRU with TTL expiry, max 256 entries
 - Always writes to memory cache; also writes to Redis if connected
-- Reads try Redis first, then memory cache
-- Works without Redis configured (Render free tier has no Redis)
+- Reads try memory first, then Redis (with deadline + backoff, see "Caching notes")
+- Works without Redis configured
+- Cache keys keep the query's case ("May" vs "may") and include `pipeline_revision()`: a hash of the model name, `python_code/asl/*.py` and the knowledge base, so entries from an older pipeline are never served
 - `init_redis()` imports `redis.asyncio` lazily — no import error if redis package isn't installed
+
+**Daily free-translation quota:**
+- Any request **without** `X-Custom-API-Key` runs on a server-funded key (`SHARED_API_KEY` if set, else `GOOGLE_API_KEY`) and reserves one slot of `SHARED_KEY_DAILY_LIMIT` per hashed IP per UTC day (`try_consume_shared_key_quota`, atomic). Failed or cancelled translations are refunded (`asyncio.CancelledError`, from a client disconnect, is a `BaseException` and has its own refund. A disconnect cancels the request's AnyIO scope (`BaseHTTPMiddleware`), which re-cancels every later await, so `asyncio.shield` is not enough: the refund runs under `anyio.CancelScope(shield=True)` on a **fresh** session, because `get_db` is closing the request's one; `test_disconnect_during_translation_is_refunded` cancels through a real AnyIO scope; `release_shared_key_quota(ip_hash, date)` with the **reservation's** date, so a request straddling UTC midnight never decrements the new day), so only successes count. Cache hits are free
+- A daily-limit 429 carries `Retry-After` (seconds to UTC midnight) and `X-RateLimit-Scope: daily`; the frontend shows "Daily limit reached" with an h/m countdown. `RateLimitBanner` refetches `/rate-limit` after every translation via `refreshKey`
+
+**Caching notes:** Redis is optional and never blocks: reads hit memory first; every Redis command has a 0.5s deadline; any failure skips Redis for 30s, then it reconnects lazily. The Redis URL is only ever logged redacted (`_redact_url`).
 
 **Custom API Keys:**
 - Users can provide their own Google Gemini API key
-- Sent via `X-Custom-API-Key` header from frontend
+- Sent via `X-Custom-API-Key` header from frontend, **on the translate request only** (`customApiKeyHeaders()` in `api/client.ts`) — never set it as an axios default, or it rides along on feedback/admin/status calls. The key modal copy must say the key is sent to the backend
 - Passed directly to `ASLPipeline.invoke(state, api_key=...)` — no `os.environ` mutation
-- `_make_client(api_key)` uses the provided key; falls back to env var when `None`
+- `_make_client(api_key)` uses the provided key; `ASLPipeline(default_api_key)` holds the server key (passed from `settings.google_api_key` in `app.py`, env var fallback for the CLI)
+- **Read secrets from `get_settings()`, not `os.environ`** — pydantic-settings loads `.env` into `Settings` but does not export it to `os.environ`
 - `_can_use_grammar_cache(api_key)` compares the provided key against `self._init_api_key` directly, so context cache is correctly bypassed for custom keys without reading env
 
 ### Frontend Architecture (React/TypeScript)
@@ -162,15 +195,15 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
 
 **Key Components:**
 - `src/components/SearchBar.tsx`: Main search input with URL query param support
-- `src/components/SignCard.tsx`: Text-only sign card — word name + "HOW TO DO IT" plain-English description always visible; expandable "More details" shows hand shape tiles, practice links, fingerspell guide, and external links. No per-card animation (animation handled by SentenceAnimator). Hero strip shows a **"Verified"** badge (green, `sign-card__badge--verified`) when `kb_verified=true`, or an **"AI generated"** badge (muted outline, `sign-card__badge--ai`) when `kb_verified` is falsy and the sign is not fingerspelled; fingerspelled signs show neither
-- `src/components/SentenceAnimator.tsx`: Plays sign animations in sequence in a sticky right column alongside the sign cards. Always shown for any result (not just multi-sign). Word chips show progress, skips single-letter non-fingerspelled words
-- `src/components/DictionaryPage.tsx`: AI translation page at `/translate`. Landing state shows onboarding callout, quick-try chips, learn progress card, category cards. During a translation, shows `TranslateLoadingView` — a full-screen pipeline progress card (4 steps with shimmer skeleton sign cards and CSS `@keyframes tlShimmer` animation) that replaces the old simple spinner. Results use a two-column grid: sign cards on the left, SentenceAnimator sticky on the right; grammar notes + follow-up suggestions + feedback widget are full-width below the grid. Results cache to `sessionStorage` keyed by lowercased query (`asl_result:<query>`) — checked on every `handleSearch` call before hitting the API, and on page load. `?q=` param synced to URL for shareable links. Results header includes an **AI disclaimer**. The **GlossBar** shows two rows: "English: [original query]" and "ASL order: [gloss tokens]". The results footer includes a **"Practice these signs"** button. **Error handling**: errors are prefixed by type (`ai_busy:`, `rate_limit:N:`, `network:`, `server:`) so the error card can show a context-aware title, the right hint, and the right actions — auto-retry for transient errors, a live countdown for rate limits (parsed from `Retry-After` header), a "Report this error" button for unexpected failures (calls `submitGeneralFeedback` with the error pre-filled). A **Cancel** button aborts the in-flight request via `AbortController`. Progressive loading hints appear at 4s/8s/14s to reassure users during backend retries.
+- `src/components/SignCard.tsx`: Text-only sign card — word name + "HOW TO DO IT" plain-English description always visible; expandable "More details" shows hand shape tiles, practice links, fingerspell guide, and external links. No per-card animation (animation handled by SentenceAnimator). Its library preview load uses an effect-local cancellation flag, so a late answer for a previous sign never replaces the current one. Hero strip shows a **"Verified"** badge (green, `sign-card__badge--verified`) when `kb_verified=true`, or an **"AI generated"** badge (muted outline, `sign-card__badge--ai`) when `kb_verified` is falsy and the sign is not fingerspelled; fingerspelled signs show neither
+- `src/components/SentenceAnimator.tsx`: Loaded animations are kept with the word list they belong to: a new list shows "Loading animations…" and an idle player (never the old list's state, or a false "No sign animations available"), then starts at its first sign with an animation. Plays sign animations in sequence in a sticky right column alongside the sign cards. Always shown for any result (not just multi-sign). Word chips show progress, skips single-letter non-fingerspelled words. Input is `buildAnimationSteps(result.signs)` (`src/utils/animationSteps.ts`, memoized in DictionaryPage): glosses map to library files via `toSignKey()` (`THANK-YOU → thank_you`, `3 → three`), and fingerspelled words expand to one step per letter/digit
+- `src/components/DictionaryPage.tsx`: AI translation page at `/translate`. Landing state shows onboarding callout, quick-try chips, learn progress card, category cards. During a translation, shows `TranslateLoadingView` — a full-screen pipeline progress card (4 steps with shimmer skeleton sign cards and CSS `@keyframes tlShimmer` animation) that replaces the old simple spinner. Results use a two-column grid: sign cards on the left, SentenceAnimator sticky on the right; grammar notes + follow-up suggestions + feedback widget are full-width below the grid. Results cache to `sessionStorage` (`src/utils/resultCache.ts`; `asl_result:v3:<query, whitespace-normalized, case kept>`, `{savedAt, response}`, 1h TTL, shape-validated, all access in try/catch) — checked on every `handleSearch` call before hitting the API. `?q=` is followed on mount **and** on later URL changes (Back/Forward, links) via `lastQueryRef`; share links point at `/translate?q=` (old `/?q=` links redirect). Save PDF builds the document from the typed `TranslateResponse` (`src/utils/pdf.ts`, jsPDF loaded on demand), never from page markup. Results header includes an **AI disclaimer**. The **GlossBar** shows two rows: "English: [original query]" and "ASL order: [gloss tokens]". The results footer includes a **"Practice these signs"** button. **Error handling**: errors are prefixed by type (`ai_busy:`, `rate_limit:N:`, `network:`, `server:`) so the error card can show a context-aware title, the right hint, and the right actions — auto-retry for transient errors, a live countdown for rate limits (parsed from `Retry-After` header), a "Report this error" button for unexpected failures (calls `submitGeneralFeedback` with the error pre-filled). A **Cancel** button aborts the in-flight request via `AbortController` and clears `?q=` (a reload must not restart it). Every new search, and the bare page, stop the previous search's hint timers and the rate-limit countdown interval (which otherwise re-rendered the page every second for up to a day); a superseded response is never shown; cache hits are added to history; "Try Again" retries any error (server errors included) unless a rate-limit countdown is running. Progressive loading hints appear at 4s/8s/14s to reassure users during backend retries.
 - `src/components/SignBrowserPage.tsx`: Sign dictionary browser at `/dictionary` (alias `/signs`). Features: A–Z sidebar jump nav, search bar, category filter tabs (All, A–Z, Numbers, Months, Common, Greetings, Family, Verified only — last three are derived filters, not metadata categories). Cards are grouped by first letter, each with an IntersectionObserver lazy-load for sign data + `SignAnimator`. Only one card plays at a time (`playingSign` state). The "Verified only" filter shows signs where `source !== 'ai_generated'`; Greetings and Family are derived from hardcoded `GREETINGS_SIGNS` / `FAMILY_SIGNS` sets matching Level 3 & 4 sign lists.
 - `src/components/FeedbackWidget.tsx`: Rating system (thumbs up/down)
 - `src/components/features/`: Feature-specific components (ApiKeyModal, ThemeSwitcher, etc.)
 
 **API Layer:** `src/services/api/` package
-- `api/client.ts` — shared axios instance (30s timeout), `setCustomApiKey()`
+- `api/client.ts` — shared axios instance (60s timeout), `setCustomApiKey()`, `customApiKeyHeaders()`, `errorDetail()` (a readable message from FastAPI's `detail`, which is a list for 422s; used by feedback and admin calls). A translate request that hits the 60 s timeout is a `server:` error ("took too long"), not `network:`
 - `api/translate.ts` — `translateToASL(text, signal?)`, `getRateLimitStatus`. Errors are thrown with a type prefix: `ai_busy:`, `rate_limit:N:` (N = Retry-After seconds), `network:`, `server:`. Non-string FastAPI `detail` values (e.g. 422 validation arrays) are coerced to a generic message rather than `[object Object]`.
 - `api/feedback.ts` — `submitFeedback`, `submitGeneralFeedback`
 - `api/admin.ts` — `getAdminFeedback`, `deleteAdminFeedback`, `getAdminStats`, `getAnalyticsOverview`
@@ -180,8 +213,11 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
 **Utilities:**
 - `src/utils/storage.ts`: LocalStorage wrapper with SM-2 spaced repetition (search history, favorites, theme, API key, learning progress with `easeFactor`, `interval`, `repetitions`, `nextReview`, and `getSignsDueForReview()`). Also persists active session state via `ActiveSessionData` interface and `saveActiveSession` / `getActiveSession` / `clearActiveSession` — used for mid-session resume. `getActiveSession()` validates structural integrity and sign-name format before returning data.
 - `src/utils/signOfTheDay.ts`: Deterministic daily sign picker using date hash
-- `src/utils/accessibility.ts`: Screen reader announcements
-- `src/utils/print.ts`: Print-optimized layouts
+- `src/utils/animationSteps.ts`: the one mapping from a translated sign to the sign library — `buildAnimationSteps`, `signLibraryKey` (card thumbnail and practice links), `practiceKeys` ("Practice these signs"). A bare single-letter gloss that is not fingerspelled (pronoun "I") has **no** library entry (`hasLibraryEntry`)
+- `src/utils/accessibility.ts`: Screen reader announcements (one persistent live region per priority, cleared before each message so repeats are spoken) and `trapFocus(container, initialFocus?)` (looks up enabled, visible focusables on every Tab; returns focus to the opener on cleanup)
+- `src/hooks/useModal.ts`: shared modal behaviour for `FeedbackModal`, `GeneralFeedbackModal`, `ApiKeyModal`: focus trap, Escape, no page scroll; `onClose` is read through a ref (parents pass inline arrows, which used to re-run the trap and steal focus on every parent render); `canClose: false` (while submitting) ignores Escape, backdrop and close buttons
+- `src/utils/print.ts`: Print-optimized layouts. `src/styles/print.css` releases the one-viewport shell (`html, body, #root, .layout, .layout__main` are fixed-height with `overflow: hidden` on screen), or printing stops after page 1
+- `src/utils/pdf.ts`: "Save PDF". `splitTextToSize` measures in the **current** font, so the font is set before every measurement; long sign titles are shortened (`fitText`) so they don't run into the provenance label. `src/utils/__tests__/pdf.test.ts` checks every printed line against the margin
 - `src/utils/share.ts`: Web Share API integration
 
 **Styling:**
@@ -198,6 +234,8 @@ Production deployment uses Render.com with automatic deploys via `render.yaml`. 
 3. FastAPI serves `dist/index.html` for root route `/`
 4. **Catch-all route** `/{full_path:path}` handles SPA client-side routing
    - Explicitly checks for `api/` and `assets/` prefixes to avoid interception
+   - Path resolution is in `resolve_spa_path()`: the resolved path must stay inside `dist/` (the path param is percent-decoded, so `..%2f` arrives as `../`). Covered by `tests/test_security.py`
+   - Missing files under `sign-data/`, `models/`, `api/` and `assets/` return 404, not `index.html` (the service worker would cache HTML as data). Checked on the **resolved** path's first part, so `./sign-data/x.json` or a bare `sign-data` can't slip through
    - Returns `index.html` for all other routes (SPA routing)
 
 **Route Priority:**
@@ -216,6 +254,16 @@ PORT=8000
 RATE_LIMIT=10/minute                  # 100/minute in production
 DATABASE_URL=sqlite+aiosqlite:///./asl_feedback.db
 ADMIN_PASSWORD=your_secure_password   # For admin dashboard access
+IP_HASH_SALT=random_secret            # Salt for IP hashing (any long random string)
+TRUSTED_PROXY_HOPS=1                  # Proxies appending to X-Forwarded-For (0 = ignore header)
+TRUSTED_PROXY_NETWORKS='["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8","::1/128","fc00::/7"]'  # peers allowed to set X-Forwarded-For (default shown)
+SHARED_KEY_DAILY_LIMIT=10             # Free translations per IP per UTC day without a user key
+MODEL_NAME=gemini-2.5-flash           # Gemini model used by the pipeline
+ENABLE_GRAMMAR_CACHE=false            # explicit Gemini context cache for the grammar prompt (billed hourly; off)
+MAX_CONCURRENT_TRANSLATIONS=4
+TRANSLATE_TIMEOUT_SECONDS=55
+ANALYTICS_RETENTION_DAYS=90
+LOG_TO_FILE=false                     # also write daily log files under logs/ (off: stdout only)
 ```
 
 Frontend env (optional):
@@ -239,6 +287,13 @@ VITE_API_URL=                         # Empty for same-origin (production)
 ```
 
 ## Important Implementation Details
+
+### Request Validation
+
+- `TranslateRequest`, `FeedbackRequest` and `GeneralFeedbackRequest` strip surrounding whitespace before length checks (`str_strip_whitespace`): a translation of spaces is a 422, not a Gemini call that uses a quota slot. The general feedback `email` must look like an address. `X-Custom-API-Key` is stripped
+- `/feedback/stats` and `/rate-limit` are rate-limited like the other public endpoints
+- Admin timestamps are sent with `+00:00` (stored naive UTC), so browsers don't read them as local time
+- `get_real_ip()` treats IPv4-mapped IPv6 (`::ffff:10.0.0.1`) as plain IPv4, for both the trusted-network check and the identity
 
 ### Adding New API Endpoints
 
@@ -269,13 +324,13 @@ The pipeline lives in `python_code/asl/pipeline.py`:
 **How fingerspelling is detected (three layers):**
 1. **Grammar Agent** — GLOSS CONVENTIONS require `fs-` prefix for all proper nouns (e.g. `fs-SHRAVAN`, `fs-BOSTON`). Multi-word proper nouns are hyphenated into a single token: `fs-NEW-YORK-CITY` (not `fs-NEW YORK CITY`). Examples are included in the prompt.
 2. **`_build_knowledge_context`** — `fs-` prefixed glosses get a dedicated `FINGERSPELLING REQUIRED` section injected into the Translation Agent's context, with pre-computed letters and field values. The LLM copies these rather than reasoning about them.
-3. **Post-processing in `_run_instructor_agent`** — after the LLM responds, `_extract_fs_glosses()` scans the gloss sequence and force-sets `is_fingerspelled=True` and `fingerspell_letters` on matching signs in Python. Hyphens in multi-word tokens (e.g. `NEW-YORK-CITY`) are stripped from the letters list. Matching normalises hyphens/spaces so `sign.word="New York City"` correctly matches fs_map key `"NEW-YORK-CITY"`. This is deterministic and immune to LLM omission.
+3. **Post-processing in `_postprocess_signs`** — after the LLM responds, `_extract_fs_glosses()` scans the gloss sequence and force-sets `is_fingerspelled=True` and `fingerspell_letters` on matching signs in Python. Letters **and digits** are kept (`fs-6-1-7 → ['6','1','7']`, displayed as `617`); hyphens in multi-word tokens (e.g. `NEW-YORK-CITY`) are dropped. Matching normalises hyphens/spaces/underscores so `sign.word="New York City"` correctly matches fs_map key `"NEW-YORK-CITY"`. This is deterministic and immune to LLM omission.
 
 **Fingerspelling frontend rendering** (`src/components/SignCard.tsx`):
 - When `is_fingerspelled` is true, a collapsible "Fingerspell" section appears in the expandable "More details" area
 - Letter chips display the full sequence at a glance (always visible)
 - "Show letter guide" expands a `<dl>` list with each letter and its hand shape description
-- Descriptions come from a static `LETTER_SHAPES` lookup table (A-Z) hardcoded in `SignCard.tsx` — no API call needed
+- Descriptions come from a static `LETTER_SHAPES` lookup table (A-Z, 0-9) hardcoded in `SignCard.tsx` — no API call needed
 
 ### Updating the Sign Knowledge Base
 
@@ -295,23 +350,13 @@ If CSS/JS files don't load in production:
 
 ### CORS Configuration
 
-Production domains must be added inside the `__init__` method in `config.py` (not at class body level — class-body code runs at definition time before env vars are loaded):
-```python
-def __init__(self, **kwargs):
-    super().__init__(**kwargs)
-    if self.environment == "production":
-        origins = list(self.cors_origins)
-        origins.extend(["https://your-domain.com"])
-        object.__setattr__(self, "cors_origins", origins)
-```
-
-Or set `CORS_ORIGINS` environment variable as JSON array.
+`config.py` allows the local dev origins by default. For a deployed domain, set the `CORS_ORIGINS` environment variable to a JSON array (e.g. `["https://your-domain.com"]`); no production origins are hardcoded.
 
 ### Rate Limiting
 
-- Development: 10 requests/minute per IP
-- Production: 100 requests/minute per IP
+- Default: 10 requests/minute per IP (`RATE_LIMIT`); set 100/minute in production
 - Uses SlowAPI with in-memory storage
+- Admin endpoints: 5 failed passwords from one IP within 15 minutes → 429 until the window clears (`auth.py`, in-memory, at most 10k tracked IPs). `verify_admin_password` is `async def` with no awaits so the check and the recorded failure can't interleave; as a sync dependency it would run in the threadpool
 - For scaling, migrate to Redis-backed rate limiting
 
 ### Security Headers
@@ -322,16 +367,16 @@ Configured in `middleware.py` → `add_security_headers`:
 - X-Frame-Options: Prevents clickjacking
 - X-Content-Type-Options: Prevents MIME sniffing
 
-Modify CSP if adding external scripts or resources. The CSP is only applied in production (`settings.environment == "production"`), so camera works locally but may fail on Render if CSP is wrong.
+Modify CSP if adding external scripts or resources. The CSP is only applied in production (`settings.environment == "production"`), so camera works locally but may fail in production if CSP is wrong.
 
 ## Common Pitfalls
 
 1. **Forgetting to run both services**: Frontend and backend must both be running in development
 2. **API key not set**: Translation fails without `GOOGLE_API_KEY` in environment or user-provided key
-3. **CORS errors**: Production domain not added to config.py
+3. **CORS errors**: Production domain missing from the `CORS_ORIGINS` environment variable
 4. **Static files 404**: Catch-all route intercepting `/assets/*` requests
 5. **Rate limiting in dev**: Clear rate limit with API restart (in-memory storage)
-6. **Import errors**: Backend packages (`db/`, `routes/`, `deps.py`, `middleware.py`) and `python_code/asl/` must be on sys.path — `app.py` sets this via `sys.path.insert(0, "python_code")` at startup
+6. **Import errors / the pipeline loaded twice**: run from the repo root so the backend packages import. Import the pipeline only as `python_code.asl`: a second name (`asl`, via a `sys.path` entry) loads every module, the knowledge base and the optional semantic model a second time
 
 ## Testing Changes Locally
 
@@ -347,44 +392,12 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 
 ## Deployment Notes
 
-- Push to `main` branch triggers Render.com auto-deploy
-- Build takes 5-10 minutes (Docker multi-stage build)
-- Check Render dashboard logs for build/runtime errors
-- Update `CORS_ORIGINS` environment variable after first deploy
-- Health check endpoint: `/health` (used by Render and Docker)
-
-## Domain / URL Status
-
-**Current production URL:** `https://asl-guide.onrender.com`
-**Render service name (render.yaml):** `asl-dictionary` ← not yet updated to match new URL
-**Old URL (still live, kept for shared professor links):** `https://asl-dictionary.onrender.com`
-
-Frontend SEO files were updated in April 2026 (`public/sitemap.xml`, `public/robots.txt`, `public/og-image.svg`, `index.html` canonical/og tags all reference `asl-guide.onrender.com`). However, **`render.yaml` and `config.py` still reference `asl-dictionary.onrender.com`** — these must be updated (or the `CORS_ORIGINS` env var overridden in the Render Dashboard) for the new URL to work correctly.
-
-```bash
-# What was run for SEO files:
-sed -i '' 's|asl-dictionary\.onrender\.com|asl-guide.onrender.com|g' \
-  public/sitemap.xml \
-  public/robots.txt \
-  public/og-image.svg \
-  index.html
-# render.yaml and config.py still need updating to complete the migration
-```
-
-### To migrate to a custom domain in the future:
-
-Run the same sed command replacing `asl-guide.onrender.com` with the new domain, then update the Render environment variable:
-- `CORS_ORIGINS` → `["https://NEW-DOMAIN"]`
-
-Re-verify Google Search Console for the new domain (the verification file `public/googleed041497d630e95f.html` is already deployed — just add the new property in Search Console and click Verify).
-
-### SEO files in place (as of April 2026):
-- `public/robots.txt` — allows all crawlers, points to sitemap
-- `public/sitemap.xml` — covers `/`, `/translate`, `/dictionary`, `/learn`, `/camera`
-- `public/og-image.svg` — 1200×630 social share image
-- `public/googleed041497d630e95f.html` — Google Search Console verification
-- `index.html` — JSON-LD (`WebSite` + `SearchAction` + `EducationalApplication`), og:image, keywords, canonical
-- `src/components/DictionaryPage.tsx` — `?q=` param synced to URL for shareable translation results
+- The app is currently offline; there is no production URL and no auto-deploy. Planned: Cloud Run + Neon (see "Deployment" above)
+- Production needs `RATE_LIMIT` set explicitly (the default is 10/minute in every environment); the deploy script sets 100/minute
+- Docker multi-stage build takes 5-10 minutes
+- Set `CORS_ORIGINS` (JSON array) for the public domain; there are no hardcoded production origins in `config.py`
+- Health check endpoint: `/health` (used by Docker)
+- `index.html` has no canonical link, `og:url` or JSON-LD `url`, `og:image` is a relative path, and there is no `public/sitemap.xml`: these all need an absolute public URL, so restore them when the app has a domain again. `public/robots.txt`, `public/og-image.svg` and the Google Search Console verification file (`public/googleed041497d630e95f.html`) are still in place
 
 ## Key Files Reference
 
@@ -414,10 +427,10 @@ Re-verify Google Search Console for the new domain (the verification file `publi
 - `python_code/sign_knowledge_base.json`: Verified sign descriptions for all 100 signs (grounding source)
 
 **Frontend Core:**
-- `src/App.tsx`: Main React component with lazy loading. Route map: `/` → `HomePage`, `/translate` → `DictionaryPage`, `/dictionary` + `/signs` → `SignBrowserPage`, `/learn` → `LearnPage`, `/camera` → `CameraPage`, `/onboarding` → `OnboardingPage`, `/admin` → `Admin`.
+- `src/App.tsx`: Main React component with lazy loading. Route map: `/` → `HomePage`, `/translate` → `DictionaryPage`, `/dictionary` + `/signs` → `SignBrowserPage`, `/learn` → `LearnPage`, `/camera` → `CameraPage`, `/onboarding` → `OnboardingPage`, `/admin` → `Admin`, anything else → `NotFoundPage`.
 - `src/main.tsx`: Entry point with ErrorBoundary
 - `src/components/Layout.tsx`: App shell with top bar and bottom pill nav. Top nav items: Home, Translate, Learn, Camera, Dictionary. ⌘K shortcut navigates to `/dictionary`. Learn nav icon is a graduation cap.
-- `src/components/HomePage.tsx`: Home page at `/` with Sign of the Day, lesson plan card, streak card, and mode selection shortcuts.
+- `src/components/HomePage.tsx`: Home page at `/` with Sign of the Day (`getSignOfTheDay()`, same sign for everyone each day), lesson plan card, streak card, stats and recent translations. Everything shown comes from the user's own storage or the sign library: there are no accounts, so no names, and no invented metrics. Recent translations read sign counts through `src/utils/resultCache.ts`, the cache `DictionaryPage` writes (covered by `src/components/__tests__/HomePage.test.tsx`). The top-bar menu (`Layout.tsx`) is a plain menu, not a profile
 - `src/components/DictionaryPage.tsx`: AI translation page at `/translate` (see Key Components above).
 - `src/components/SignBrowserPage.tsx`: Sign dictionary at `/dictionary` — A–Z sidebar, search, category filters, lazy-loaded card grid (see Key Components above).
 - `src/components/OnboardingPage.tsx`: Onboarding walkthrough at `/onboarding`.
@@ -429,11 +442,10 @@ Re-verify Google Search Console for the new domain (the verification file `publi
 - `src/components/ErrorBoundary.tsx`: Global error handling
 
 **Learning Feature:**
-- `src/components/learn/LearnPage.tsx`: Main learning page. No header bar — bottom nav handles navigation. Level-detail view has an inline "← All levels" back button. Hero is left-aligned; XP shown in a `GemShape` (M3 rounded heptagon). **Browse all signs is no longer in the hero** — navigate to `/learn?browse=1` instead (home page "Browse library" card does this). Handles `?browse=1` on mount to open `SignBrowser` directly. Session complete screen shows a blue header + floating score card + two-column sign list/actions layout (stacks to single column below 720px)
+- `src/components/learn/LearnPage.tsx`: Main learning page. No header bar — bottom nav handles navigation. Level-detail view has an inline "← All levels" back button. Hero is left-aligned; XP shown in a `GemShape` (M3 rounded heptagon). **Browse all signs is no longer in the hero** — navigate to `/learn?browse=1` instead (home page "Browse library" card does this). Handles `?browse=1` on mount to open `SignBrowser` directly. Session complete screen shows a blue header + floating score card + two-column sign list/actions layout (stacks to single column below 720px). It appears after the last answer's 2 s feedback (`showSummary`, set by the auto-advance timer), not as soon as the answer is given; leaving a session clears that timer (`LearnPageSession.test.tsx`). The session header shows XP earned this session (`sessionScore`). The pre-session "Exercise mix" lists the types a level session can contain, without counts. Exercises are sign-to-word, word-to-sign and recall only: camera practice was removed in November 2026 (it was never reachable, and the classifier's accuracy is unverified); add it back once a retrained classifier has signer-independent scores
 - `src/components/learn/LevelCard.tsx`: Level card component with FlowerShape badge, status indicators (Complete/Continue/Locked)
 - `src/components/learn/LevelSelector.tsx`: Level selection grid with a current-level hero card above the grid. Accepts `hasResumeSession` and `onResume` props — when a saved incomplete session exists for the current level, shows **"Resume session"** (primary) + **"New session"** (ghost) buttons; otherwise shows **"Preview session"** alone.
-- `src/components/learn/CameraPracticeExercise.tsx`: Camera practice integration
-- `src/contexts/LearnContext.tsx`: Exercise generation — sign-to-word and word-to-sign are mixed from the first session (50/50 random); recall only appears when mastery ≥ 70% and timesStudied ≥ 3. Exposes `startPracticeSession(signWords: string[])` which filters a caller-supplied word list to signs available in the animation library, deduplicates, and starts a mixed SM-2-aware session — used by the "Practice these signs" flow from the dictionary. Also exposes `resumeSession()` which loads a persisted incomplete session from localStorage and resumes at the saved `currentIndex`. `state.activeSessionLevelId` is non-null when an incomplete saved session exists for that level (drives the "Resume session" button). Session state is synced to localStorage after every index/score change via a `useEffect`, and cleared on `endSession()` or when the last exercise is answered.
+- `src/contexts/LearnContext.tsx`: Exercise generation — sign-to-word and word-to-sign are mixed from the first session (50/50 random); recall only appears when mastery ≥ 70% and timesStudied ≥ 3. Exposes `startPracticeSession(signWords: string[])` which filters a caller-supplied word list to signs available in the animation library, deduplicates, and starts a mixed SM-2-aware session — used by the "Practice these signs" flow from the dictionary. Also exposes `resumeSession()` which loads a persisted incomplete session from localStorage and resumes at the first **unanswered** exercise at or after the saved `currentIndex`. `state.activeSessionLevelId` is non-null when an incomplete saved session exists for that level (drives the "Resume session" button). `state.isPersistedSession` is true only for a level session (started or resumed): practice and ad-hoc sessions never write, update or clear `ACTIVE_SESSION`, because it may hold a paused level session, and ending one keeps "Resume session" offered (`practiceKeepsSavedSession.test.tsx`). `answerExercise()` is idempotent per exercise id (a synchronous `answeredIdsRef` guard runs before any storage write, so two calls in one tick can't double-award) and returns the XP actually awarded (`null` if already answered); one `ANSWER_EXERCISE` action appends to `state.results`, adds to `sessionScore`, and takes lifetime XP from `storage.addXP()` (never adds it again). The streak bonus needs the *previous* answer to be correct. Results are saved to localStorage immediately on answer; the level-unlock check runs in an effect on `state.results`. `loadSign` is a stable wrapper around the loader's bounded, deduplicated cache (no second copy in state).
 - `src/constants/levels.ts`: Level definitions
 
 **Camera Feature:**
@@ -445,13 +457,16 @@ Re-verify Google Search Console for the new domain (the verification file `publi
 - `src/components/camera/HandGuide.tsx`: Hand positioning guide
 - `src/components/camera/SessionStats.tsx`: Session statistics
 - `src/components/camera/CameraTutorial.tsx`: Onboarding tutorial
-- `src/hooks/useCamera.ts`: Camera stream management
+- `src/hooks/useCamera.ts`: Camera stream management. Every start/stop bumps a generation counter; a start that resolves after a newer start, a stop, or unmount stops its own tracks. `startCamera` is stable, and the hook alone restarts on facing-mode flips (callers must not)
 - `src/hooks/useHandDetection.ts`: MediaPipe Hands integration — module-level singleton (`_singleton.landmarker`); `getOrLoadHandLandmarker()` coalesces concurrent mounts onto one load promise, resets on failure for retryability; no `close()` on unmount so the landmarker persists for the session. **`MEDIAPIPE_VERSION` constant must match the installed `@mediapipe/tasks-vision` package version** (currently `0.10.32`) — mismatch causes silent WASM init failure in production
-- `src/hooks/useASLClassifier.ts`: TensorFlow.js inference — module-level singleton (`_singleton.model/scaler/labels`); same coalescing pattern as useHandDetection; `predict()` is async (uses `await probabilities.data()` instead of `dataSync()` to avoid blocking the main thread); no `dispose()` on unmount
-- `src/hooks/useSoundEffects.ts`: Web Audio API sounds
-- `src/utils/predictionBuffer.ts`: Rolling window smoothing
-- `src/utils/handLandmarks.ts`: Landmark normalization
+- `src/hooks/useASLClassifier.ts`: TensorFlow.js inference (the input and logits live inside `tf.tidy`, the probabilities are freed in `finally`, and a model whose scaler or labels failed to load is disposed: `useASLClassifier.test.tsx` counts tensors) — module-level singleton (`_singleton.model/scaler/labels`); same coalescing pattern as useHandDetection; `predict()` is async (uses `await probabilities.data()` instead of `dataSync()` to avoid blocking the main thread); no `dispose()` on unmount
+- `src/hooks/useSoundEffects.ts`: Web Audio API sounds. The `play*` callbacks are `useCallback`-stable: `SpellingMode`'s classify effect once listed an inline one and re-ran recognition on the **same** frame every render during a hold, filling the smoothing buffer with copies (`SpellingMode.test.tsx` counts calls per frame). `SpellingMode` reads the sound through a ref, so the effect runs once per new landmarks only
+- Camera auto-start effects (`SpellingMode`, `PhraseMode`) are keyed on the hand/model/landmark errors, **never** on `cameraError`: "Try Again" calls `startCamera`, which clears that error, and an effect keyed on it would open a second `getUserMedia` request
+- `src/utils/predictionBuffer.ts`: Rolling window smoothing. `getStable()` returns the agreed label **with the mean confidence of the frames that agree on it**; gate holds on that, never on the latest frame's confidence (it may belong to another label). Hold/match durations are measured with timestamps, not by counting frames
+- `src/utils/handLandmarks.ts`: Landmark normalization; `coverPoint()` maps a landmark onto the `object-fit: cover` video box for the overlay
+- `CameraView` overlay: the canvas size comes from a `ResizeObserver` and is reassigned only when it changes (reading layout and setting `canvas.width` every frame reflowed and reallocated); lines and dots are each drawn as one path, so the glow is one blur pass. `useHandDetection.processFrame` skips frames before the video has data, and never keeps a previous frame's overlay points; the WebGL probe releases its context. `useHolisticLandmarks` closes the landmarkers that loaded when another failed
 - `public/models/asl-classifier/`: TensorFlow.js model files
+- `src/components/camera/PhraseMode.tsx`, `src/hooks/useHolisticLandmarks.ts`, `src/hooks/useSignPhraseModel.ts`, `src/utils/signPhrase.ts`, `src/utils/signPhraseContract.ts`, `src/utils/phraseModelHashes.ts`, `public/models/sign-phrases/`: phrase mode (see "Phrase Mode")
 
 **Utilities:**
 - `src/utils/storage.ts`: LocalStorage with level persistence and SM-2 spaced repetition
@@ -461,35 +476,39 @@ Re-verify Google Search Console for the new domain (the verification file `publi
 **Testing:**
 - `vitest.config` embedded in `vite.config.ts` (test block)
 - `src/test/setup.ts`: Test setup file
-- `src/utils/__tests__/predictionBuffer.test.ts`: PredictionBuffer unit tests (8 tests)
-- `src/utils/__tests__/signOfTheDay.test.ts`: Sign of the Day tests (4 tests)
-- `src/utils/__tests__/storage.test.ts`: SM-2 spaced repetition tests (7 tests)
+- Frontend tests live in `__tests__/` folders next to the code (`src/utils`, `src/hooks`, `src/components`, `src/contexts`); 198 tests in 30 files as of November 2026. Notable ones: `storage.test.ts` (SM-2 and repair of damaged saved progress), `predictionBuffer.test.ts`, `handLandmarks.test.ts`, `swModelBundle.test.ts`, `swPhraseModel.test.ts` and `swNavigation.test.ts` (the service worker's source run against fake caches), `signPhrase.test.ts` and `signPhraseContract.test.ts` (phrase-model parity; these run the real ONNX models), `useSignPhraseModel.contract.test.tsx`
 - Run: `npm test` (single run) or `npm run test:watch` (watch mode)
+- Backend: `pytest` (158 tests; install with `uv sync`, or `pip install -r requirements-dev.txt`). `tests/test_security.py` covers static path confinement, client-IP extraction, admin lockout, IP hashing, and `/translate` with a fake pipeline. `tests/test_pipeline.py` runs the real pipeline against a fake Gemini client (verification provenance, KB grounding, numeric fingerspelling)
+- CI type check uses `tsc -b` — `tsconfig.json` is a solution file, so plain `tsc --noEmit` checks nothing
 
 **PWA:**
 - `public/manifest.json`: Web App Manifest (name, icons, theme color, display mode)
-- `public/sw.js`: Service Worker with three cache strategies:
-  - App shell (stale-while-revalidate)
-  - Sign data `/sign-data/*` (cache-first)
-  - ML models `/models/*` (cache-first)
+- `public/sw.js`: Service Worker (bump the `-vN` cache names when changing strategy):
+  - Navigations (network-first, falls back to cached `/` offline — so a deploy's new chunk hashes are always picked up). Only `text/html` responses are stored as `/`: a file opened directly (the phrase model's `ATTRIBUTION.md`) is also a navigation and must not replace the app shell. Covered by `src/utils/__tests__/swNavigation.test.ts`
+  - Hashed `/assets/*` (cache-first, oldest trimmed beyond 80 entries; only non-HTML responses are cached, so a host's SPA fallback for a missing old chunk is never stored as a script)
+  - Navigation offline with nothing cached yet: `Response.error()`, since `respondWith(undefined)` throws. `skipWaiting()` / `clients.claim()` run inside `waitUntil`
+  - Sign data `/sign-data/*` (stale-while-revalidate; HTML responses never cached)
+  - Classifier files (`MODEL_FILES` under `/models/asl-classifier/`, keep in sync with `useASLClassifier`): atomic versioned bundles. A refresh (shared by requests within 60s) downloads all four; only if all succeed are they written to a new `asl-model-bundle-<ts>` cache and the pointer in `asl-model-pointer-v1` switched. Offline or on partial failure the last complete bundle is used. Each page (SW client) is **pinned** to the bundle chosen on its first model request (in memory and in the pointer cache under `/__model-pin/<clientId>`, so it survives a worker restart), so a later request from that page never switches version even if a retry succeeds. Bundles are deleted only when no open page is pinned to them. If no complete bundle exists (empty cache and the download failed), model requests fail with `Response.error()` rather than falling back to per-file network requests that could straddle a deploy; the page's failed decision isn't remembered, so the classifier's retry downloads a complete bundle. Covered by `src/utils/__tests__/swModelBundle.test.ts`
+  - Phrase models (`/models/sign-phrases/**?v=<sha256 of that file>`, hashes from `__PHRASE_MODEL_HASHES__` in `vite.config.ts`): cache-first in `asl-phrase-model-v1`. The server answers a path with whatever is deployed, so the worker checks the bytes against the hash before caching (mismatch → network error, nothing cached) and `useSignPhraseModel` checks them again before use; files from two exports can never be combined. Older versions of a file are deleted only when no other page is open; both bundles stay cached side by side. Requests without a SHA-256 `?v=` are not cached. Covered by `src/utils/__tests__/swPhraseModel.test.ts`
+  - MediaPipe runtime (jsdelivr, version in the URL) and landmark models (`storage.googleapis.com/mediapipe-models/`): cache-first in `asl-vendor-v1`, fetched with CORS so the status can be checked. Together with the above this lets both camera modes run offline **after one online visit to each** (nothing is pre-downloaded)
   - API calls `/api/*` (network-only)
 - `index.html`: SW registration script, Open Graph + Twitter Card meta tags
 
 **Configuration:**
 - `vite.config.ts`: Build configuration, dev proxy, vitest config
 - `Dockerfile`: Multi-stage production build
+- `scripts/deploy-cloudrun.sh`, `.gcloudignore`: Cloud Run deploy; `scripts/check_database.py`: database check
 - `docker-compose.yml`: Development environment
-- `render.yaml`: Render.com deployment config
 
 ## Tech Stack Summary
 
 - **Frontend**: React 18.3, TypeScript 5.9, Vite 7, Vitest, custom Calm design system
 - **Backend**: FastAPI, Python 3.11+, uvicorn
 - **AI**: Google Gemini 2.5 Flash, google-genai SDK, sentence-transformers (all-MiniLM-L6-v2, opt-in)
-- **Browser ML**: TensorFlow.js, MediaPipe Hands (Tasks Vision API)
+- **Browser ML**: TensorFlow.js, MediaPipe Tasks Vision (Hands; Pose + Hands + Face for phrase mode), ONNX Runtime Web (phrase model)
 - **Database**: SQLAlchemy (async), aiosqlite/PostgreSQL
 - **Caching**: Redis (optional) + in-memory LRU fallback
-- **Deployment**: Docker, Render.com, PWA (Service Worker + Web Manifest)
+- **Deployment**: Docker, PWA (Service Worker + Web Manifest)
 
 ---
 
@@ -513,7 +532,7 @@ The app has three modes accessible from the home page (`/`):
 - `src/components/learn/SignBrowser.tsx` - (Legacy) embedded sign browser used within LearnPage
 
 **Key Components:**
-- `SignAnimator.tsx` - Canvas-based MediaPipe landmark renderer
+- `SignAnimator.tsx` - Canvas-based MediaPipe landmark renderer. Frames are drawn from the playback loop; React state holds the frame only at `size="large"`, which shows the counter. A theme change redraws the **current** frame (a paused animation used to jump to frame 0). The hand-zoom panel falls back to the left hand and clears when neither hand has enough points
 - `PlaybackControls.tsx` - Animation speed and playback controls
 - `ExerciseCard.tsx` - Exercise wrapper with progress and feedback
 - `SignToWordExercise.tsx` - Show animation, pick word (easiest)
@@ -642,14 +661,17 @@ LEVEL_PROGRESS: 'asl_level_progress',     // Unlocked levels, current level
 ONBOARDING_DISMISSED: 'asl_onboarding_dismissed',  // First-visit callout
 ACTIVE_SESSION: 'asl_active_session',     // Incomplete session queue + index for mid-session resume
                                           // Cleared on endSession() or when last exercise is answered
-                                          // Structure: ActiveSessionData { exercises, currentIndex, levelId, sessionScore }
+                                          // Structure: ActiveSessionData { exercises, currentIndex, levelId, sessionScore, results? }
+                                          // results = ExerciseResult[] saved on every answer; resume skips answered
+                                          // exercises so XP is never awarded twice. getActiveSession() validates
+                                          // exercise shapes, index bounds, and level id
 
 // Camera feature keys
 SOUND_EFFECTS_KEY: 'asl_sound_effects_enabled',  // Sound toggle
 TUTORIAL_KEY: 'asl_camera_tutorial_seen',        // Tutorial completed
 
 // sessionStorage (tab-scoped, not persisted)
-asl_result:<query>         // Cached TranslateResponse for a specific query (restores on refresh)
+asl_result:v3:<query>      // {savedAt, response} cached TranslateResponse (1h TTL; restores on refresh)
 asl_practice_words         // JSON string[] of normalized sign words set by DictionaryPage
                            // "Practice these signs" button; consumed and cleared by LearnPage on mount
                            // when navigating to /learn?practice=1
@@ -658,6 +680,7 @@ asl_practice_words         // JSON string[] of normalized sign words set by Dict
 ### SM-2 Spaced Repetition
 
 `storage.updateSignProgress()` implements the SM-2 algorithm:
+- **Days are local**: `localDay(offset)` (YYYY-MM-DD in the user's time zone) is used for `nextReview`, the due check and streaks; `toISOString()` gives the UTC day, which in New York turns over at 7 pm. `getLearningStats()` reports a streak as 0 once a whole day is missed (the stored value is updated by the next activity)
 - **`easeFactor`**: Starts at 2.5, minimum 1.3. Adjusted after each review: `EF' = EF + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))`
 - **`interval`**: Days until next review. Correct: 1 → 6 → `interval * easeFactor`. Incorrect: reset to 1
 - **`repetitions`**: Consecutive correct count. Reset to 0 on incorrect
@@ -682,7 +705,7 @@ asl_practice_words         // JSON string[] of normalized sign words set by Dict
 - A–Z sidebar for jump navigation
 - Search bar — filters by sign name in real time
 - Cards grouped by first letter; one playing at a time
-- IntersectionObserver lazy-loads sign JSON + `SignAnimator` on scroll-into-view
+- IntersectionObserver mounts a card's `SignAnimator` (and holds its sign data) only within 300px of the viewport or while it plays, and releases both when scrolled away, so canvases don't pile up as the page is scrolled (about 16 mounted at a time, not all 100). Space on a card doesn't scroll the page
 - AI badge on unverified signs
 
 ### Animation Renderer Features
@@ -723,7 +746,7 @@ public/models/asl-classifier/
 **Model Specifications:**
 - Input: 63 features (21 landmarks × 3 coordinates)
 - Output: 36 classes (digits 0-9 + letters A-Z)
-- Test Accuracy: 95.5%
+- Test accuracy: not yet measured without leakage (the old 95.5% came from a split that leaked test data); to be replaced by a retrained model with signer-independent scores
 - Format: TensorFlow.js LayersModel (converted from PyTorch)
 
 ### Camera Components
@@ -768,14 +791,18 @@ Hold a sign steady for 1 second to add it to the spelled word:
 const letterHoldStartRef = useRef<number | null>(null);
 const LETTER_HOLD_THRESHOLD = 1000; // 1 second
 
-// When stable prediction matches last prediction
-if (stablePrediction === lastStablePredictionRef.current) {
-  if (letterHoldStartRef.current !== null && confidence > 0.8) {
+predictionBuffer.add(result.label, result.confidence);
+const stable = predictionBuffer.getStable();   // { label, confidence } or null
+if (stable) {
+  // stable.confidence = mean over the frames that agree on stable.label
+  if (stable.label === lastAddedLetterRef.current || stable.confidence <= 0.8) {
+    letterHoldStartRef.current = null;          // the hold restarts from scratch
+  } else {
+    letterHoldStartRef.current ??= Date.now();
     const elapsed = Date.now() - letterHoldStartRef.current;
     setHoldProgress(Math.min(elapsed / LETTER_HOLD_THRESHOLD, 1));
-
     if (elapsed >= LETTER_HOLD_THRESHOLD) {
-      setSpelledLetters(prev => [...prev, stablePrediction]);
+      setSpelledLetters(prev => [...prev, stable.label]);
       // Reset and play sound
     }
   }
@@ -794,16 +821,18 @@ if (stablePrediction === lastStablePredictionRef.current) {
 
 ```typescript
 class PredictionBuffer {
-  private buffer: string[] = [];
+  private buffer: { label: string; confidence: number }[] = [];
   private size = 5;          // Window size
   private threshold = 0.6;   // 60% agreement needed
 
-  add(prediction: string): void { ... }
+  add(prediction: string, confidence = 1): void { ... }
 
-  getStablePrediction(): string | null {
-    // Returns mode if it appears in 60%+ of buffer
-    // Prevents flickering between predictions
+  getStable(): { label: string; confidence: number } | null {
+    // The mode, if it appears in 60%+ of the buffer, with the mean
+    // confidence of the frames that agree on it
   }
+
+  getStablePrediction(): string | null { ... }   // label only
 }
 ```
 
@@ -837,24 +866,19 @@ const state: CameraState = (() => {
 - Tracks completion in localStorage (`asl_camera_tutorial_seen`)
 - Steps: Show Hand → Sign Letters → Hold to Spell → Copy & Speak
 
-### Camera Practice in Learn Module
+### Phrase Mode (experimental continuous signing)
 
-The camera recognition integrates with Levels 1 (Alphabet) and 2 (Numbers):
+`/camera` has a **Letters / Phrases** switch (`CameraPage` wrapper; `/camera?mode=phrases` opens phrases directly). Letters is the fingerspelling mode above (`SpellingMode`); Phrases is the lazy-loaded `src/components/camera/PhraseMode.tsx`, which runs a CTC model (250 glosses + blank) from the separate model repo. The integration contract is `instructions.md` in that repo.
 
-**File:** `src/components/learn/CameraPracticeExercise.tsx`
-
-```typescript
-// Shows target sign, user must perform it on camera
-interface CameraPracticeExerciseProps {
-  targetSign: string;  // e.g., "a" or "one"
-  onComplete: () => void;
-}
-
-// Maps classifier output to level 2 word labels
-const NUMBER_LABEL_MAP: Record<string, string> = {
-  '1': 'one', '2': 'two', // ... etc
-};
-```
+- **Two bundles** (`PHRASE_BUNDLES` in `useSignPhraseModel.ts`; a bundle is one folder and is never mixed with another): `public/models/sign-phrases/` is **frozen phrases07** (contract v4, with `ATTRIBUTION.md`, which must stay served and linked: PopSign ASL is CC BY 4.0), and `public/models/sign-phrases/phrases05/` is the previous model (legacy contract). `.gitignore` ignores `*.onnx` with exceptions for these two; a new bundle folder needs to match the exception, because `vite.config.ts` reads every bundle and a missing file fails the build. Each has `sign_ctc.onnx` (27 MB, input `features (1, T, 788)`, 8 ≤ T ≤ 512), `labels.json`, `preprocess.json`. The **Model** control in phrase mode switches between them (saved in `localStorage` as `asl_phrase_model`). `DEFAULT_PHRASE_BUNDLE` is still `phrases05`: frozen phrases07 has not passed a live camera check yet. `UNSURE_BELOW` (0.7) is measured for frozen phrases07 in the model repo's `exports/frozen-phrases07/sign_reliability.json` (85% of single signs at or above it are right, 32% of those below); phrases05 shares the value. It is not validated for signs inside phrases or on a live camera
+- `src/utils/signPhrase.ts`: pure preprocessing/decoding — `segmentIndices` (frames with a pose, first..last with a hand), `decodeWithScores` (greedy CTC plus a pooled score and two runners-up per sign, as defined in the export's `sign_reliability.json`; a score under `UNSURE_BELOW` = 0.7 is shown as "Not sure", and the score is the model's own, not the chance of being right), `buildFeatures` (order is fixed by the export contract in the model repo's `browser_fixtures.py`: nose origin → hold-fill → subsample over 384 frames → Δ1; presence is the kept frame's actual detection), `decodeGreedy`, `assignHandSlots`, `keepDominantHand` (experimental **one-hand mode**, off by default: nulls the less active or unchosen hand and re-trims; the Hands control in the UI switches between Both / One (auto) / Left only / Right only so the two can be compared), `PhraseSegmenter` (segment ends after 1 s without a hand, and also at a gap of 1 s or more between frames, or a clock that goes back: a hidden tab stops the frame loop, and keeping the late frame would make the 30 fps resample fill the whole gap), `toRecording` (fixture-format export)
+- **Frame rate**: `resampleFrames(frames, times)` is the first step for live input: the export contract's timing rule (`preprocess.json` `frame_rate`; `resamplePlan`/`applyResamplePlan` port the model repo's `browser_fixtures.resample_plan`/`apply_plan`, pinned exactly by `timing_vectors.json`). 30 fps grid by capture timestamp; capture at 28.5 fps or faster takes the nearest frame, slower capture is interpolated, a tick within 0.5 ms of a frame takes that frame. Frame times are the video's own clock (`video.currentTime`), rounded to 0.001 ms from the first frame. The segmenter keeps pose-less frames (all parts null) so the stream's timing is intact. Saved recordings are in the model repo's format: raw captured `frames` plus `timestamps_ms` (float32 landmarks and the same times the app resampled with, so a recording replays to the same model input bit for bit under either contract); `model`, `frame_rate` and the capture `fps` are in `meta`
+- **Contract versions**: `preprocess.json`'s `contract_version` selects preprocessing (`src/utils/signPhraseContract.ts`; missing = `legacy`, the installed phrases05). Under `v4`, `buildFeatures(..., trim=true)` hold-fills over the whole clip and **then** trims to the hand span, as Python does; `legacy` trims first. Pinned by the `face_lost_in_span` fixture. For this the `PhraseSegmenter` keeps context: a segment holds up to a second before the first hand and the frames after the last one, and `PhraseMode` always calls `buildFeatures(..., trim=true)`
+- Model switch in `PhraseMode`: the full-screen loader is for the first load only; switching bundles keeps the camera view and stream ("Loading <model>…"), and the overlay is cleared while the loop waits. The auto-start effect skips a camera that is on (`cameraReady || cameraLoading`, read through a ref): it must **not** depend on `cameraReady`, because a flip makes `useCamera` restart itself, dropping `isReady` first, and the effect would open a second request that cancels the first. A flip during a model load keeps the `<video>` mounted for the same reason. When a model or the landmarkers fail, the camera is stopped (the error view has no `<video>`). Covered by `src/components/camera/__tests__/PhraseMode.test.tsx`
+- `src/hooks/useHolisticLandmarks.ts`: Pose + Hand (`numHands: 2`) + Face landmarkers, session singleton. Uses `landmarks` (image coordinates) on the **raw, unmirrored** frame, **centre-cropped to 3:4 portrait** (`portraitCrop`) because the model was trained on portrait video; the stage is 3:4 so the user sees exactly the crop, and the display is mirrored with CSS only. `shoulderRatio` (≈ 0.40 when framing matches training) is shown per segment. Hand slots come from distance to pose wrists 15/16, **never** MediaPipe's handedness label
+- `src/hooks/useSignPhraseModel.ts`: `onnxruntime-web/wasm` session singleton, single-threaded. Vite emits the runtime's `.wasm` to `/assets` (same-origin, no CSP change); `optimizeDeps.exclude: ['onnxruntime-web']` in `vite.config.ts` keeps that URL working in dev
+- Tests: `signPhraseContract.test.ts` checks frozen phrases07 against `src/test/fixtures/frozen-phrases07/` (the export's fixtures, gzipped): fixture and served-file checksums against the export's `SHA256SUMS`, provenance/segment/subsample exact, features bit-exact, logits < 1e-3 in onnxruntime-web, decode exact. `signPhrase.test.ts` checks the phrases05 bundle against `src/test/fixtures/phrases05/` (features < 1e-5, logits < 1e-3, decode exact) and the timing plans. **When a model is re-exported, replace its model files and its fixtures together**
+- Each attempt can be labelled and saved as JSON (landmarks only) to send back to the model repo for scoring
 
 ### Performance Optimizations
 
@@ -870,6 +894,7 @@ const NUMBER_LABEL_MAP: Record<string, string> = {
 ```typescript
 SOUND_EFFECTS_KEY: 'asl_sound_effects_enabled'  // Sound toggle
 TUTORIAL_KEY: 'asl_camera_tutorial_seen'        // Tutorial completed
+MODEL_KEY: 'asl_phrase_model'                   // Phrase mode: chosen model bundle
 ```
 
 ### Accessibility
@@ -1101,7 +1126,7 @@ ThemeSwitcher is displayed in the global app header for easy access:
 ### Access
 
 - URL: `/admin` or append `?admin=true` to any URL
-- Password: Set via `ADMIN_PASSWORD` environment variable (default: `admin123` in development)
+- Password: set via the `ADMIN_PASSWORD` environment variable. There is no default: without it `/admin` answers 503 (docker-compose sets `admin123` for local development)
 
 ### Features
 
