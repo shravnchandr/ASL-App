@@ -1,14 +1,16 @@
 """
 Deterministic pipeline tests using a fake Gemini client (no network calls).
 
-Covers server-side verification provenance, KB field grounding, and
-fingerspelling of numeric tokens.
+Covers server-side verification provenance, KB field grounding, fingerspelling,
+gloss pairing, retries and the time budget, and grammar cache upkeep.
 """
 
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from google.genai import errors as genai_errors
 
 from python_code.asl import pipeline
 from python_code.asl.knowledge_base import (
@@ -112,6 +114,25 @@ class TestVerificationProvenance:
             lambda g: ("happy", SIGN_KNOWLEDGE_BASE["happy"], 0.9),
         )
         assert _get_kb_exact_entries("GLAD") == {}
+
+    def test_semantic_matches_are_hints_not_verified_descriptions(self, monkeypatch):
+        from python_code.asl import knowledge_base
+
+        monkeypatch.setattr(
+            knowledge_base,
+            "_semantic_lookup",
+            lambda g: ("mother", SIGN_KNOWLEDGE_BASE["mother"], 0.62) if g == "FATHER-IN-LAW" else None,
+        )
+        context = knowledge_base._build_knowledge_context("HELLO FATHER-IN-LAW")
+        verified, _, hints = context.partition("## POSSIBLY RELATED SIGNS")
+        assert "### HELLO" in verified and "FATHER-IN-LAW" not in verified
+        assert "### FATHER-IN-LAW (closest library sign: mother" in hints
+
+    def test_fingerspelling_section_without_a_knowledge_base(self, monkeypatch):
+        from python_code.asl import knowledge_base
+
+        monkeypatch.setattr(knowledge_base, "SIGN_KNOWLEDGE_BASE", {})
+        assert "## FINGERSPELLING REQUIRED" in knowledge_base._build_knowledge_context("fs-SARAH")
 
 
 class TestOutputConsistency:
@@ -318,3 +339,132 @@ class TestClientLifecycle:
         assert len(server_clients) == 1 and not server_clients[0].closed
         graph.close()
         assert server_clients[0].closed
+
+
+class TestGlossPairing:
+    """Post-processing decides from the gloss each sign was aligned to, not the model's word."""
+
+    def test_month_and_spelled_word_stay_apart(self, fake_gemini):
+        result = _translate(fake_gemini, "MAY fs-MAY", [_sign("MAY"), _sign("MAY")])
+        month, spelled = result.signs
+        assert month.kb_verified is True and month.is_fingerspelled is False
+        assert spelled.is_fingerspelled is True and spelled.fingerspell_letters == list("MAY")
+        assert spelled.kb_verified is False
+
+    def test_loan_sign_gloss_finds_the_kb_entry(self, fake_gemini):
+        result = _translate(fake_gemini, "#YES", [_sign("YES")])
+        assert result.signs[0].kb_verified is True
+        assert result.signs[0].movement == SIGN_KNOWLEDGE_BASE["yes"]["movement"]
+
+    def test_accents_are_folded_for_fingerspelling(self, fake_gemini):
+        result = _translate(fake_gemini, "fs-JOSÉ", [_sign("JOSÉ")])
+        assert result.signs[0].fingerspell_letters == list("JOSE")
+
+    def test_unspellable_name_is_not_marked_fingerspelled(self, fake_gemini):
+        result = _translate(fake_gemini, "fs-北京", [_sign("北京")])
+        assert result.signs[0].is_fingerspelled is False
+        assert result.signs[0].fingerspell_letters == []
+
+
+class TestRetryAndBudget:
+    @pytest.fixture(autouse=True)
+    def _no_waiting(self, monkeypatch):
+        monkeypatch.setattr(pipeline.time, "sleep", lambda s: None)
+
+    @staticmethod
+    def _failing(*errors):
+        """A Gemini call that raises the given errors in turn, then succeeds."""
+        queue = list(errors)
+        calls = []
+
+        def call():
+            calls.append(1)
+            if queue:
+                raise queue.pop(0)
+            return "ok"
+        return call, calls
+
+    @pytest.mark.parametrize("error", [
+        genai_errors.ServerError(500, {"error": {"code": 500, "message": "Internal error", "status": "INTERNAL"}}),
+        genai_errors.ServerError(504, {"error": {"code": 504, "message": "Deadline", "status": "DEADLINE_EXCEEDED"}}),
+        genai_errors.ClientError(429, {"error": {"code": 429, "message": "Quota", "status": "RESOURCE_EXHAUSTED"}}),
+        httpx.ReadTimeout("timed out"),
+    ])
+    def test_transient_errors_are_retried(self, error):
+        call, calls = self._failing(error)
+        assert pipeline._gemini_with_retry(call) == "ok"
+        assert len(calls) == 2
+
+    def test_a_bad_request_is_not_retried(self):
+        bad = genai_errors.ClientError(400, {"error": {"code": 400, "message": "Bad", "status": "INVALID_ARGUMENT"}})
+        call, calls = self._failing(bad)
+        with pytest.raises(genai_errors.ClientError):
+            pipeline._gemini_with_retry(call)
+        assert len(calls) == 1
+
+    def test_no_call_or_retry_past_the_deadline(self):
+        call, calls = self._failing(httpx.ReadTimeout("timed out"))
+        # Retrying would wait ~1-2 s; only 0.5 s of budget is left
+        with pytest.raises(httpx.ReadTimeout):
+            pipeline._gemini_with_retry(call, _deadline=pipeline.time.monotonic() + 0.5)
+        assert len(calls) == 1
+        with pytest.raises(TimeoutError):
+            pipeline._gemini_with_retry(call, _deadline=pipeline.time.monotonic() - 1)
+        assert len(calls) == 1
+
+    def test_empty_response_is_a_clear_error(self, monkeypatch):
+        blocked = SimpleNamespace(text=None, usage_metadata=None, candidates=[SimpleNamespace(finish_reason="SAFETY")])
+        client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **kw: blocked))
+        monkeypatch.setattr(pipeline, "_make_client", lambda api_key=None: client)
+        with pytest.raises(ValueError, match="no text.*SAFETY"):
+            pipeline._run_instructor_agent("HELLO", "hello", api_key="k")
+
+    def test_uppercase_json_fence_is_stripped(self):
+        assert pipeline._strip_json_fences('```JSON\n{"a": 1}\n```') == '{"a": 1}'
+
+
+class TestGrammarCacheUpkeep:
+    def test_a_bad_request_does_not_recreate_the_cache(self):
+        assert not pipeline._is_stale_cache_error(RuntimeError("400 INVALID_ARGUMENT: contents are empty"))
+        assert pipeline._is_stale_cache_error(RuntimeError("403 PERMISSION_DENIED: CachedContent not found (or permission denied)"))
+        assert pipeline._is_stale_cache_error(RuntimeError("400 INVALID_ARGUMENT: cached content has expired"))
+
+    def test_failed_creation_is_retried_after_the_cooldown(self, monkeypatch):
+        attempts = []
+
+        def create(self):
+            attempts.append(1)
+            return None if len(attempts) == 1 else "cachedContents/later"
+
+        monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", create)
+        graph = pipeline.ASLPipeline(default_api_key="server-key", model_name="m")
+        assert graph._grammar_cache_name is None
+        graph._retry_grammar_cache_if_due()
+        assert len(attempts) == 1  # still cooling down
+        graph._grammar_cache_retry_at = pipeline.time.monotonic() - 1
+        graph._retry_grammar_cache_if_due()
+        assert graph._grammar_cache_name == "cachedContents/later"
+        assert graph._grammar_cache_retry_at is None
+
+
+class TestSmallPipelineFixes:
+    def test_blank_gloss_order_falls_back_to_the_english(self, monkeypatch):
+        client = FakeClient([
+            {"should_reorder": False, "asl_gloss_order": "   "},
+            {"signs": [_sign("HELLO")], "note": "n"},
+        ])
+        monkeypatch.setattr(pipeline, "_make_client", lambda api_key=None: client)
+        monkeypatch.setattr(pipeline.ASLPipeline, "_try_create_grammar_cache", lambda self: None)
+        out = pipeline.ASLPipeline(default_api_key="k", model_name="m").invoke({"english_input": "hello"})
+        assert out["translated_input"] == "hello"
+        assert [s.word for s in out["final_output"].signs] == ["HELLO"]
+
+    def test_a_corrective_retry_counts_both_calls(self):
+        from google.genai.types import GenerateContentResponseUsageMetadata as Usage
+
+        merged = pipeline._merge_usage(
+            Usage(prompt_token_count=100, candidates_token_count=10, total_token_count=110),
+            Usage(prompt_token_count=120, candidates_token_count=12, total_token_count=132),
+        )
+        assert pipeline._usage_counts(merged)["total"] == 242
+        assert pipeline._usage_counts(merged)["prompt"] == 220

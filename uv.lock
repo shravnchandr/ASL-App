@@ -59,10 +59,12 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "aiosqlite" },
+    { name = "anyio" },
     { name = "asyncpg" },
     { name = "colorama" },
     { name = "fastapi" },
     { name = "google-genai" },
+    { name = "httpx" },
     { name = "loguru" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -99,10 +101,12 @@ training = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
+    { name = "anyio", specifier = ">=4.16.0" },
     { name = "asyncpg", specifier = ">=0.31.0" },
     { name = "colorama", specifier = ">=0.4.6" },
     { name = "fastapi", specifier = ">=0.128.0" },
     { name = "google-genai", specifier = ">=1.57.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "numpy", marker = "extra == 'semantic'", specifier = ">=1.26.0" },
     { name = "pydantic", specifier = ">=2.12.5" },

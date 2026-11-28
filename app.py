@@ -38,7 +38,8 @@ async def lifespan(app: FastAPI):
     # Anonymous requests use the shared key when configured (see routes/translate.py),
     # so build the pipeline (shared client + grammar context cache) around that key.
     app.state.asl_graph = build_asl_graph(
-        settings.shared_api_key or settings.google_api_key or None, settings.model_name
+        settings.shared_api_key or settings.google_api_key or None, settings.model_name,
+        time_budget_s=settings.translate_timeout_seconds,
     )
     app_logger.info(f"ASL pipeline initialized (model={settings.model_name})")
     yield

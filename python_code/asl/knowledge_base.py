@@ -1,6 +1,7 @@
 """Sign Knowledge Base: loads verified sign descriptions, provides exact + semantic lookup."""
 
 import json
+import unicodedata
 import os
 from pathlib import Path
 from typing import Optional, Tuple
@@ -11,7 +12,7 @@ init(autoreset=True)
 
 _KB_PATH = Path(__file__).parent.parent / "sign_knowledge_base.json"
 try:
-    with open(_KB_PATH, "r") as f:
+    with open(_KB_PATH, "r", encoding="utf-8") as f:  # not the platform default
         _raw_kb = json.load(f)
     SIGN_KNOWLEDGE_BASE: dict = {  # strip _source/_schema meta keys; keep sign entries only
         k: v for k, v in _raw_kb.items() if isinstance(v, dict) and "hand_shape" in v
@@ -43,7 +44,9 @@ if os.getenv("ENABLE_SEMANTIC_LOOKUP", "false").lower() == "true":
         from sentence_transformers import SentenceTransformer
 
         _EMBED_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
-        _KB_KEYS = list(SIGN_KNOWLEDGE_BASE.keys())
+        # No single letters: a semantic match to one is always discarded, and as
+        # the top hit it would hide the real one (YOU → u instead of a word sign)
+        _KB_KEYS = [k for k in SIGN_KNOWLEDGE_BASE if k not in _ALPHABET_KEYS]
         # Replace underscores with spaces so "thank_you" embeds as "thank you"
         _KB_EMBEDDINGS = _EMBED_MODEL.encode(
             [k.replace("_", " ") for k in _KB_KEYS],  # "thank_you" → "thank you" for better embedding
@@ -126,8 +129,10 @@ def _get_kb_exact_entries(gloss_sequence: str) -> dict[str, dict]:
 
 
 def _fs_characters(word: str) -> list[str]:
-    """Characters to fingerspell: letters and digits, dropping separators (fs-6-1-7 → 6,1,7)."""
-    return [c for c in word.upper() if c.isascii() and c.isalnum()]
+    """Characters to fingerspell: letters and digits, dropping separators (fs-6-1-7 → 6,1,7).
+    Accents are folded first (JOSÉ → J,O,S,E); other scripts have no manual alphabet letters."""
+    folded = unicodedata.normalize("NFKD", word.upper())
+    return [c for c in folded if c.isascii() and c.isalnum()]
 
 
 def _extract_fs_glosses(gloss_sequence: str) -> dict[str, list[str]]:
@@ -154,11 +159,10 @@ def _build_knowledge_context(gloss_sequence: str) -> str:
     - fs-prefixed proper nouns get a dedicated FINGERSPELLING REQUIRED section
     Returns empty string if nothing matched.
     """
-    if not SIGN_KNOWLEDGE_BASE:
-        return ""
-
+    # (No early return when the KB failed to load: fs- glosses still need their section)
     glosses = gloss_sequence.split()
-    matched = []  # (gloss, entry, matched_key_or_None, similarity_or_None)
+    matched = []  # (gloss, entry): exact KB matches, copied verbatim
+    related = []  # (gloss, entry, matched_key, similarity): semantic hints only
     unmatched = []
     fs_glosses = []  # (display_word, letters)
 
@@ -176,7 +180,7 @@ def _build_knowledge_context(gloss_sequence: str) -> str:
             continue
         entry = _exact_kb_entry(gloss)
         if entry:
-            matched.append((gloss, entry, None, None))
+            matched.append((gloss, entry))
         else:
             result = _semantic_lookup(gloss)
             if result:
@@ -188,28 +192,37 @@ def _build_knowledge_context(gloss_sequence: str) -> str:
                         f"{Fore.YELLOW}   -> Semantic match: {gloss} → {matched_key} "
                         f"(similarity={score:.2f}){Style.RESET_ALL}"
                     )
-                    matched.append((gloss, sem_entry, matched_key, score))
+                    related.append((gloss, sem_entry, matched_key, score))
             else:
                 unmatched.append(gloss)
 
     lines = []
 
+    def describe(entry: dict) -> None:
+        lines.append(f"- Hand shape: {entry['hand_shape']}")
+        lines.append(f"- Location: {entry['location']}")
+        lines.append(f"- Movement: {entry['movement']}")
+        lines.append(f"- Non-manual markers: {entry['non_manual_markers']}")
+        lines.append("")
+
     if matched:
         lines.append(
             "## VERIFIED SIGN DESCRIPTIONS (use these exactly — do not deviate)\n"
         )
-        for gloss, entry, matched_key, score in matched:
-            if matched_key:
-                lines.append(
-                    f"### {gloss} (semantic match → {matched_key}, similarity={score:.2f})"
-                )
-            else:
-                lines.append(f"### {gloss}")
-            lines.append(f"- Hand shape: {entry['hand_shape']}")
-            lines.append(f"- Location: {entry['location']}")
-            lines.append(f"- Movement: {entry['movement']}")
-            lines.append(f"- Non-manual markers: {entry['non_manual_markers']}")
-            lines.append("")
+        for gloss, entry in matched:
+            lines.append(f"### {gloss}")
+            describe(entry)
+
+    if related:
+        # Embedding similarity also pairs opposites and relatives (FATHER ~ mother,
+        # NO ~ yes), so these are never presented as verified or to be copied
+        lines.append(
+            "## POSSIBLY RELATED SIGNS (hints only — use one only if it is the same sign; "
+            "otherwise describe the gloss yourself)\n"
+        )
+        for gloss, entry, matched_key, score in related:
+            lines.append(f"### {gloss} (closest library sign: {matched_key}, similarity={score:.2f})")
+            describe(entry)
 
     if fs_glosses:
         lines.append("## FINGERSPELLING REQUIRED")
