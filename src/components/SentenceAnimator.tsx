@@ -1,21 +1,39 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { SignAnimator } from './learn/SignAnimator';
 import { loadSignData } from '../utils/signDataLoader';
 import { formatSignName } from '../utils/format';
 import type { SignData } from '../types';
 import { hasLibraryEntry, type AnimationStep } from '../utils/animationSteps';
+import { PLAYER_SPEEDS, usePlayerPrefs } from '../hooks/usePlayerPrefs';
 import './SentenceAnimator.css';
 
 interface SentenceAnimatorProps {
     /** Memoize this (see buildAnimationSteps): a new array reloads every animation. */
     words: AnimationStep[];
+    /** The sign (card index) being played or paused on; null when idle */
+    onActiveSignChange?: (signIndex: number | null) => void;
+    /** Once a list has loaded: the signs (card indexes) that have an animation to play, and the list */
+    onPlayableSignsChange?: (signIndices: ReadonlySet<number>, words: AnimationStep[]) => void;
 }
 
 type PlayState = 'idle' | 'playing' | 'paused';
 
 const NO_DATA = new Map<string, SignData>();
 
-export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => {
+/** Lets a sign card start its sign in the player */
+export interface SentenceAnimatorHandle {
+    /** Play the steps of translated sign `signIndex` from its start; false if it has no animation */
+    playSign: (signIndex: number) => boolean;
+}
+
+export const SentenceAnimator = forwardRef<SentenceAnimatorHandle, SentenceAnimatorProps>(function SentenceAnimator(
+    { words, onActiveSignChange, onPlayableSignsChange },
+    ref,
+) {
+    const [prefs, setPrefs] = usePlayerPrefs();
+    const rootRef = useRef<HTMLDivElement>(null);
+    const onPlayableRef = useRef(onPlayableSignsChange);
+    useEffect(() => { onPlayableRef.current = onPlayableSignsChange; });
     // Animations together with the word list they were loaded for: a new list
     // (another translation) shows nothing from the old one while it loads
     const [loaded, setLoaded] = useState<{ words: AnimationStep[]; map: Map<string, SignData> } | null>(null);
@@ -54,6 +72,7 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
             );
             if (!cancelled && isMountedRef.current) {
                 setLoaded({ words, map });
+                onPlayableRef.current?.(new Set(words.filter(w => map.has(w.key)).map(w => w.signIndex)), words);
                 // Start over on the new list, at its first sign with an animation
                 const first = words.findIndex(w => map.has(w.key));
                 setCurrentIndex(first === -1 ? 0 : first);
@@ -79,12 +98,17 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
         if (nextAvailableIndex !== null) {
             setCurrentIndex(nextAvailableIndex);
             setIsPlaying(true);
+        } else if (prefs.loop) {
+            // Back to the first sign; when that's this one, the animator is already at frame 0
+            const first = findNextAvailable(0);
+            if (first !== null) setCurrentIndex(first);
+            setIsPlaying(true);
         } else {
             setPlayState('idle');
             setIsPlaying(false);
             setCurrentIndex(0);
         }
-    }, [currentIndex, findNextAvailable]);
+    }, [currentIndex, findNextAvailable, prefs.loop]);
 
     const handlePlay = useCallback(() => {
         if (availableWords.length === 0) return;
@@ -126,6 +150,27 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
         setResetToken(t => t + 1);
     }, [signDataMap, wordKeys]);
 
+    // Tell the page which card is playing
+    const activeSignIndex = playState !== 'idle' ? words[currentIndex]?.signIndex ?? null : null;
+    const onActiveSignChangeRef = useRef(onActiveSignChange);
+    useEffect(() => { onActiveSignChangeRef.current = onActiveSignChange; });
+    useEffect(() => { onActiveSignChangeRef.current?.(activeSignIndex); }, [activeSignIndex]);
+
+    // A card asked to play its sign: start at its first step with an animation, and
+    // bring the player into view (it is below the cards on a phone)
+    useImperativeHandle(ref, () => ({
+        playSign: (signIndex: number) => {
+            const idx = words.findIndex(w => w.signIndex === signIndex && signDataMap.has(w.key));
+            if (idx === -1) return false;
+            handleWordClick(idx);
+            const box = rootRef.current?.getBoundingClientRect();
+            if (box && (box.top < 0 || box.bottom > window.innerHeight)) {
+                rootRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+            }
+            return true;
+        },
+    }), [words, signDataMap, handleWordClick]);
+
     if (words.length === 0) return null;
 
     const currentWord = wordKeys[currentIndex];
@@ -137,7 +182,7 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
     const progress = totalAvailable > 0 ? ((completedCount + (playState === 'playing' ? 0.5 : 0)) / totalAvailable) * 100 : 0;
 
     return (
-        <div className="sentence-animator">
+        <div className="sentence-animator" ref={rootRef}>
             <div className="sentence-animator__header">
                 <h4 className="sentence-animator__title">Sentence Animation</h4>
                 {playState !== 'idle' && (
@@ -182,7 +227,8 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
                     <SignAnimator
                         signData={currentData}
                         isPlaying={isPlaying && playState === 'playing'}
-                        playbackSpeed={1}
+                        playbackSpeed={prefs.speed}
+                        mirrored={prefs.mirrored}
                         resetToken={resetToken}
                         size="medium"
                         onAnimationEnd={handleAnimationEnd}
@@ -235,8 +281,43 @@ export const SentenceAnimator: React.FC<SentenceAnimatorProps> = ({ words }) => 
                     </button>
                 </div>
             )}
+
+            {totalAvailable > 0 && (
+                <div className="sentence-animator__options">
+                    <div className="sentence-animator__speeds" role="group" aria-label="Speed">
+                        {PLAYER_SPEEDS.map(speed => (
+                            <button
+                                key={speed}
+                                className={`sentence-animator__option${prefs.speed === speed ? ' sentence-animator__option--on' : ''}`}
+                                aria-pressed={prefs.speed === speed}
+                                onClick={() => setPrefs({ speed })}
+                            >
+                                {speed}×
+                            </button>
+                        ))}
+                    </div>
+                    <button
+                        className={`sentence-animator__option${prefs.loop ? ' sentence-animator__option--on' : ''}`}
+                        aria-pressed={prefs.loop}
+                        onClick={() => setPrefs({ loop: !prefs.loop })}
+                        title="Start over after the last sign"
+                    >
+                        Loop
+                    </button>
+                    <button
+                        className={`sentence-animator__option${prefs.mirrored ? ' sentence-animator__option--on' : ''}`}
+                        aria-pressed={prefs.mirrored}
+                        onClick={() => setPrefs({ mirrored: !prefs.mirrored })}
+                        title={prefs.mirrored
+                            ? 'Shown as in a mirror: copy it with the same hand. Turn off to see it as you would facing the signer'
+                            : 'Shown as you would see it facing the signer. Turn on to see it as in a mirror'}
+                    >
+                        Mirror
+                    </button>
+                </div>
+            )}
         </div>
     );
-};
+});
 
 export default SentenceAnimator;

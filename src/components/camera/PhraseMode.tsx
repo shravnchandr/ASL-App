@@ -35,6 +35,7 @@ import { CameraControls } from './CameraControls';
 import './CameraView.css';
 import './CameraPage.css';
 import './PhraseMode.css';
+import { PhraseVocabulary } from './PhraseVocabulary';
 
 interface PhraseModeProps {
   onBack: () => void;
@@ -192,7 +193,7 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
   const { videoRef, isReady: cameraReady, isLoading: cameraLoading, error: cameraError, facingMode, flipCamera, startCamera, stopCamera } = useCamera();
   const { detect, isLoading: landmarksLoading, error: landmarksError } = useHolisticLandmarks();
   const [model, setModel] = useState<PhraseBundleId>(savedModel);
-  const { recognize, isLoading: modelLoading, error: modelError, contractVersion } = useSignPhraseModel(model);
+  const { recognize, isLoading: modelLoading, error: modelError, contractVersion, labels } = useSignPhraseModel(model);
 
   const [status, setStatus] = useState<LiveStatus>(IDLE_STATUS);
   const [attempts, setAttempts] = useState<Attempt[]>([]);
@@ -531,6 +532,8 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
           <div className="camera-page__your-turn">Phrases · experimental</div>
           <h2 className="camera-page__spell-heading">{heading}</h2>
           <p className="camera-page__instruction">{instruction}</p>
+
+          <PhraseVocabulary labels={labels} />
 
           <div className="phrase-mode__hand-choice" role="group" aria-label="Model">
             <span className="phrase-mode__hand-choice-label">Model</span>

@@ -5,6 +5,7 @@ import { formatSignName } from '../utils/format';
 import type { SignData, SignMetadata, SignMetadataEntry } from '../types';
 import { loadSignData } from '../utils/signDataLoader';
 import { SEARCH_SHORTCUT } from '../utils/shortcut';
+import { PLAYER_SPEEDS, usePlayerPrefs } from '../hooks/usePlayerPrefs';
 import './SignBrowserPage.css';
 
 type CategoryFilter = 'all' | 'alphabet' | 'numbers' | 'months' | 'common' | 'greetings' | 'family' | 'verified';
@@ -32,6 +33,7 @@ interface SignCardProps {
 }
 
 const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isPlaying, onTogglePlay }) => {
+    const [prefs] = usePlayerPrefs();
     const cardRef = useRef<HTMLDivElement>(null);
     const [isVisible, setIsVisible] = useState(false);
     const [loaded, setLoaded] = useState<{ sign: string; data: SignData | null } | null>(null);
@@ -86,7 +88,8 @@ const BrowserSignCard = memo<SignCardProps>(({ sign, frameCount, isVerified, isP
                     <SignAnimator
                         signData={signData}
                         isPlaying={isPlaying}
-                        playbackSpeed={1}
+                        playbackSpeed={prefs.speed}
+                        mirrored={prefs.mirrored}
                         size="card"
                     />
                 ) : (
@@ -115,6 +118,7 @@ export const SignBrowserPage: React.FC = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
 
+    const [playerPrefs, setPlayerPrefs] = usePlayerPrefs();
     const abortRef = useRef<AbortController | null>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -273,6 +277,31 @@ export const SignBrowserPage: React.FC = () => {
                 {/* Sort row */}
                 <div className="sbp__sort-row">
                     <span className="sbp__result-count">{filteredSigns.length} signs</span>
+                    {/* One playback setting for the whole grid (shared with the other players) */}
+                    <div className="sbp__play-opts">
+                        <div className="sbp__play-speeds" role="group" aria-label="Playback speed">
+                            {PLAYER_SPEEDS.map(speed => (
+                                <button
+                                    key={speed}
+                                    className={`sbp__play-opt${playerPrefs.speed === speed ? ' sbp__play-opt--on' : ''}`}
+                                    aria-pressed={playerPrefs.speed === speed}
+                                    onClick={() => setPlayerPrefs({ speed })}
+                                >
+                                    {speed}×
+                                </button>
+                            ))}
+                        </div>
+                        <button
+                            className={`sbp__play-opt sbp__play-opt--solo${playerPrefs.mirrored ? ' sbp__play-opt--on' : ''}`}
+                            aria-pressed={playerPrefs.mirrored}
+                            onClick={() => setPlayerPrefs({ mirrored: !playerPrefs.mirrored })}
+                            title={playerPrefs.mirrored
+                                ? 'Shown as in a mirror: copy it with the same hand. Turn off to see it as you would facing the signer'
+                                : 'Shown as you would see it facing the signer. Turn on to see it as in a mirror'}
+                        >
+                            Mirror
+                        </button>
+                    </div>
                     <button
                         className="sbp__sort-btn"
                         onClick={() => setSortDescending(d => !d)}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { PLAYER_SPEEDS } from '../../hooks/usePlayerPrefs';
 import './PlaybackControls.css';
 
 interface PlaybackControlsProps {
@@ -10,9 +11,12 @@ interface PlaybackControlsProps {
     onSpeedChange: (speed: number) => void;
     onReplay: () => void;
     disabled?: boolean;
+    /** Mirror toggle; shown when onMirrorChange is given */
+    mirrored?: boolean;
+    onMirrorChange?: (mirrored: boolean) => void;
 }
 
-const SPEED_OPTIONS = [0.5, 1, 1.5];
+const SPEED_OPTIONS = PLAYER_SPEEDS;
 
 export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
     isPlaying,
@@ -23,6 +27,8 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
     onSpeedChange,
     onReplay,
     disabled = false,
+    mirrored = true,
+    onMirrorChange,
 }) => {
     const progress = totalFrames > 0 ? (currentFrame / totalFrames) * 100 : 0;
 
@@ -90,6 +96,20 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
                         </button>
                     ))}
                 </div>
+
+                {onMirrorChange && (
+                    <button
+                        className={`playback-controls__speed-btn playback-controls__mirror ${mirrored ? 'playback-controls__speed-btn--active' : ''}`}
+                        onClick={() => onMirrorChange(!mirrored)}
+                        disabled={disabled}
+                        aria-pressed={mirrored}
+                        title={mirrored
+                            ? 'Shown as in a mirror: copy it with the same hand. Turn off to see it as you would facing the signer'
+                            : 'Shown as you would see it facing the signer. Turn on to see it as in a mirror'}
+                    >
+                        Mirror
+                    </button>
+                )}
             </div>
         </div>
     );

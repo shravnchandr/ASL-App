@@ -7,6 +7,7 @@ import { SignAnimator } from './learn/SignAnimator';
 import { loadSignData } from '../utils/signDataLoader';
 import { signLibraryKey } from '../utils/animationSteps';
 import { practiceUrl } from '../utils/practice';
+import { usePlayerPrefs } from '../hooks/usePlayerPrefs';
 import './SignCard.css';
 
 const LETTER_SHAPES: Record<string, string> = {
@@ -69,6 +70,10 @@ interface SignCardProps {
     sign: ASLSign;
     index: number;
     totalCount?: number;
+    /** This sign is the one playing (or paused) in the sentence animation */
+    isActive?: boolean;
+    /** Play this sign in the sentence animation; absent when it has no animation */
+    onPlay?: () => void;
 }
 
 function findSignLevel(key: string | null): number | null {
@@ -79,7 +84,8 @@ function findSignLevel(key: string | null): number | null {
     return null;
 }
 
-export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) => {
+export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount, isActive = false, onPlay }) => {
+    const [{ mirrored }] = usePlayerPrefs();
     const [guideOpen, setGuideOpen] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [loaded, setLoaded] = useState<{ key: string; data: SignData | null } | null>(null);
@@ -109,20 +115,35 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
     const hasLinks = (signLevel !== null || isSingleLetter) || (sign.is_fingerspelled && letters.length > 0);
 
     return (
-        <article className="sign-card" aria-labelledby={`sign-${index}-word`}>
-            {/* Left animation panel */}
-            <div className="sign-card__anim-panel" aria-hidden="true">
-                {animData ? (
-                    <SignAnimator
-                        signData={animData}
-                        isPlaying={false}
-                        playbackSpeed={1}
-                        size="xs"
-                    />
+        <article
+            className={`sign-card${isActive ? ' sign-card--active' : ''}`}
+            aria-labelledby={`sign-${index}-word`}
+            aria-current={isActive ? 'step' : undefined}
+        >
+            {/* Left animation panel: a still preview; with an animation it plays this
+                sign in the sentence player */}
+            {(() => {
+                const preview = animData ? (
+                    <SignAnimator signData={animData} isPlaying={false} playbackSpeed={1} size="xs" mirrored={mirrored} />
                 ) : (
                     <StickFigurePlaceholder />
-                )}
-            </div>
+                );
+                return onPlay ? (
+                    <button
+                        type="button"
+                        className="sign-card__anim-panel sign-card__anim-panel--playable"
+                        onClick={onPlay}
+                        aria-label={`Play "${sign.word}" in the sentence animation`}
+                    >
+                        {preview}
+                        <span className="sign-card__play-badge" aria-hidden="true">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+                        </span>
+                    </button>
+                ) : (
+                    <div className="sign-card__anim-panel" aria-hidden="true">{preview}</div>
+                );
+            })()}
 
             {/* Right content */}
             <div className="sign-card__body">

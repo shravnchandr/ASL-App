@@ -33,6 +33,16 @@ describe('buildAnimationSteps', () => {
     });
 });
 
+describe('buildAnimationSteps sign indexes', () => {
+    it('ties every step to its card; spelled letters share their word\'s', () => {
+        const steps = buildAnimationSteps([
+            { word: 'HELLO', simple_description: '', hand_shape: '', location: '', movement: '', non_manual_markers: '' },
+            { word: 'BOB', simple_description: '', hand_shape: '', location: '', movement: '', non_manual_markers: '', is_fingerspelled: true, fingerspell_letters: ['B', 'O', 'B'] },
+        ]);
+        expect(steps.map(s => [s.key, s.signIndex])).toEqual([['hello', 0], ['b', 1], ['o', 1], ['b', 1]]);
+    });
+});
+
 describe('word glosses versus alphabet letters', () => {
     it('gives the pronoun "I" no library entry, but keeps a fingerspelled I', () => {
         expect(signLibraryKey(sign('I'))).toBeNull();

@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { SignAnimator } from './SignAnimator';
 import { PlaybackControls } from './PlaybackControls';
+import { usePlayerPrefs } from '../../hooks/usePlayerPrefs';
 import { formatSignName } from '../../utils/format';
 import type { SignData } from '../../types';
 import { toSignKey } from '../../utils/signDataLoader';
@@ -20,7 +21,13 @@ export const RecallExercise: React.FC<RecallExerciseProps> = ({
     disabled = false,
 }) => {
     const [isPlaying, setIsPlaying] = useState(true);
-    const [playbackSpeed, setPlaybackSpeed] = useState(1);
+    // Starts at the saved speed; "Replay slowly" changes it for this exercise only
+    const [prefs, setPrefs] = usePlayerPrefs();
+    const [playbackSpeed, setPlaybackSpeed] = useState(prefs.speed);
+    const chooseSpeed = useCallback((speed: number) => {
+        setPlaybackSpeed(speed);
+        setPrefs({ speed });
+    }, [setPrefs]);
     const [currentFrame, setCurrentFrame] = useState(0);
     const [replayToken, setReplayToken] = useState(0);
     const [inputValue, setInputValue] = useState('');
@@ -86,6 +93,7 @@ export const RecallExercise: React.FC<RecallExerciseProps> = ({
                     signData={signData}
                     isPlaying={isPlaying}
                     playbackSpeed={playbackSpeed}
+                    mirrored={prefs.mirrored}
                     size="medium"
                     onFrameChange={handleFrameChange}
                     resetToken={replayToken}
@@ -98,7 +106,9 @@ export const RecallExercise: React.FC<RecallExerciseProps> = ({
                 currentFrame={currentFrame}
                 totalFrames={signData?.frame_count || 0}
                 onPlayPause={handlePlayPause}
-                onSpeedChange={setPlaybackSpeed}
+                onSpeedChange={chooseSpeed}
+                mirrored={prefs.mirrored}
+                onMirrorChange={mirrored => setPrefs({ mirrored })}
                 onReplay={handleReplay}
                 disabled={disabled}
             />

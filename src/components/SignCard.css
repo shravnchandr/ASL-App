@@ -29,6 +29,49 @@
     overflow: hidden;
 }
 
+.sign-card__anim-panel--playable {
+    position: relative;
+    width: 100%;
+    padding: 0;
+    border-top: none;
+    border-bottom: none;
+    border-left: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+.sign-card__anim-panel--playable:hover {
+    background: var(--md-sys-color-surface-container-high, var(--md-sys-color-surface-variant));
+}
+
+.sign-card__play-badge {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+    opacity: 0.85;
+    box-shadow: var(--md-sys-elevation-1);
+}
+
+.sign-card__anim-panel--playable:hover .sign-card__play-badge,
+.sign-card__anim-panel--playable:focus-visible .sign-card__play-badge {
+    opacity: 1;
+}
+
+/* The sign playing in the sentence animation */
+.sign-card--active {
+    border-color: var(--md-sys-color-primary);
+    box-shadow: 0 0 0 1px var(--md-sys-color-primary), var(--md-sys-elevation-2);
+}
+
 .sign-card__stick-figure {
     color: var(--md-sys-color-on-surface-variant);
     opacity: 0.45;
