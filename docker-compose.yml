@@ -37,7 +37,7 @@ services:
 
   # Frontend service (Vite dev server) - for development only
   frontend:
-    image: node:20-alpine
+    image: node:22-alpine
     working_dir: /app
     ports:
       - "5173:5173"
