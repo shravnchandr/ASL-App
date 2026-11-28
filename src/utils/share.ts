@@ -4,25 +4,35 @@ export interface ShareData {
     url?: string;
 }
 
+/** What happened: the share sheet was used, the text was copied instead, the
+ * user dismissed the share sheet, or neither worked. */
+export type ShareOutcome = 'shared' | 'copied' | 'cancelled' | 'failed';
+
 export const share = {
     isSupported(): boolean {
         return typeof navigator !== 'undefined' && 'share' in navigator;
     },
 
-    async shareContent(data: ShareData): Promise<boolean> {
+    async shareContent(data: ShareData): Promise<ShareOutcome> {
         if (this.isSupported()) {
             try {
                 await navigator.share(data);
-                return true;
+                return 'shared';
             } catch (error) {
-                if ((error as Error).name !== 'AbortError') {
-                    console.error('Share failed:', error);
-                }
-                return false;
+                if ((error as Error).name === 'AbortError') return 'cancelled';
+                console.error('Share failed:', error);
+                // Fall through to copying (e.g. the page isn't allowed to share)
             }
-        } else {
-            return this.copyToClipboard(data.url ? `${data.text}\n\n${data.url}` : data.text);
         }
+        const copied = await this.copyToClipboard(data.url ? `${data.text}\n\n${data.url}` : data.text);
+        return copied ? 'copied' : 'failed';
+    },
+
+    /** A toast for the outcome, or null when nothing should be said (dismissed). */
+    outcomeMessage(outcome: ShareOutcome): { text: string; kind: 'success' | 'error' } | null {
+        if (outcome === 'copied') return { text: 'Link copied to clipboard', kind: 'success' };
+        if (outcome === 'failed') return { text: "Couldn't share or copy the link", kind: 'error' };
+        return null;  // the share sheet already confirmed it, or the user closed it
     },
 
     async copyToClipboard(text: string): Promise<boolean> {

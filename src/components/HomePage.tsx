@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { SignAnimator } from './learn/SignAnimator';
 import { storage } from '../utils/storage';
 import { loadSignData } from '../utils/signDataLoader';
@@ -7,6 +7,8 @@ import { formatSignName } from '../utils/format';
 import { LEVELS } from '../constants/levels';
 import { getSignOfTheDay } from '../utils/signOfTheDay';
 import { share } from '../utils/share';
+import { showToast } from '../utils/toast';
+import { practiceUrl } from '../utils/practice';
 import { readCachedResult } from '../utils/resultCache';
 import type { SignData } from '../types';
 import './HomePage.css';
@@ -119,6 +121,7 @@ const SignOfDayCard: React.FC = () => {
     const [data, setData] = useState<SignData | null>(null);
     const [isPlaying, setIsPlaying] = useState(true);
     const [currentFrame, setCurrentFrame] = useState(0);
+    const navigate = useNavigate();
 
     useEffect(() => {
         let cancelled = false;
@@ -143,9 +146,11 @@ const SignOfDayCard: React.FC = () => {
     const fps = data?.fps ?? 30;
     const duration = totalFrames > 0 ? (totalFrames / fps).toFixed(1) : '0.0';
 
-    const handleShare = () => {
+    const handleShare = async () => {
         // Falls back to copying; a dismissed share sheet is not an error
-        void share.shareContent({ title: `ASL Sign: ${displayName}`, text: `Sign of the day: ${displayName}`, url: window.location.href });
+        const outcome = await share.shareContent({ title: `ASL Sign: ${displayName}`, text: `Sign of the day: ${displayName}`, url: window.location.href });
+        const message = share.outcomeMessage(outcome);
+        if (message) showToast(message.text, message.kind);
     };
 
     return (
@@ -164,10 +169,19 @@ const SignOfDayCard: React.FC = () => {
                 <p className="sotd-card__desc">{desc}</p>
 
                 {alsoSeen.length > 0 && (
-                    <p className="sotd-card__also-seen">
+                    <div className="sotd-card__also-seen">
                         <span className="sotd-card__also-label">Also seen in:</span>
-                        {alsoSeen.join(' · ')}
-                    </p>
+                        {alsoSeen.map(phrase => (
+                            <Link
+                                key={phrase}
+                                to={`/translate?q=${encodeURIComponent(phrase)}`}
+                                className="sotd-card__also-chip"
+                                aria-label={`Translate "${phrase}"`}
+                            >
+                                {phrase}
+                            </Link>
+                        ))}
+                    </div>
                 )}
 
                 <div className="sotd-card__actions">
@@ -184,6 +198,12 @@ const SignOfDayCard: React.FC = () => {
                             {isPlaying ? 'Pause' : 'Play'}
                         </button>
                     )}
+                    <button
+                        className="sotd-card__btn sotd-card__btn--ghost"
+                        onClick={() => navigate(practiceUrl([sign]))}
+                    >
+                        Practice
+                    </button>
                     <button className="sotd-card__btn sotd-card__btn--ghost" onClick={handleShare}>
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                             <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
@@ -413,7 +433,12 @@ const ReviewSignCard: React.FC<ReviewSignCardProps> = ({ sign, isVerified = true
 
     return (
         <div className="review-card" onClick={() => setIsPlaying(p => !p)} role="button" tabIndex={0}
-            onKeyDown={e => { if (e.key === 'Enter') setIsPlaying(p => !p); }}
+            onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();  // Space would also scroll the page
+                    setIsPlaying(p => !p);
+                }
+            }}
             aria-label={`${formatSignName(sign)}, ${desc}`}>
             <div className="review-card__anim">
                 <SignAnimator signData={data} isPlaying={isPlaying} playbackSpeed={1} size="small" />

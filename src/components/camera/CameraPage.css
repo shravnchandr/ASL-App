@@ -139,6 +139,11 @@
 }
 
 /* Hint / skip buttons */
+.camera-page__letter-space {
+  width: 18px;
+  height: 58px;
+}
+
 .camera-page__right-actions {
   display: flex;
   gap: 10px;

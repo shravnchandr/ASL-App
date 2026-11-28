@@ -8,7 +8,8 @@ import { announceToScreenReader } from '../../utils/accessibility';
 import { CameraView } from './CameraView';
 import { PredictionDisplay } from './PredictionDisplay';
 import { CameraControls } from './CameraControls';
-import { SpellingDisplay } from './SpellingDisplay';
+import { share } from '../../utils/share';
+import { showToast } from '../../utils/toast';
 import { HandGuide } from './HandGuide';
 import { CameraTutorial } from './CameraTutorial';
 import './CameraPage.css';
@@ -80,6 +81,9 @@ function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
   const [spelledLetters, setSpelledLetters] = useState<string[]>([]);
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [signsRecognized, setSignsRecognized] = useState(0);
+  // Mean confidence of the signs added this session (the live value drops to 0 between signs)
+  const [avgConfidence, setAvgConfidence] = useState<number | null>(null);
+  const confidenceTotalRef = useRef({ sum: 0, count: 0 });
   const [tutorialComplete, setTutorialComplete] = useState(false);
 
   const predictionBufferRef = useRef(new PredictionBuffer(5, 0.6));
@@ -178,6 +182,10 @@ function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
             if (elapsed >= LETTER_HOLD_THRESHOLD) {
               setSpelledLetters(prev => [...prev, stablePrediction]);
               setSignsRecognized(prev => prev + 1);
+              const totals = confidenceTotalRef.current;
+              totals.sum += stableConfidence;
+              totals.count += 1;
+              setAvgConfidence(totals.sum / totals.count);
               lastAddedLetterRef.current = stablePrediction;
               letterHoldStartRef.current = null;
               setHoldProgress(0);
@@ -246,6 +254,27 @@ function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
     setSpelledLetters(prev => prev.slice(0, -1));
     lastAddedLetterRef.current = null;
   }, []);
+
+  // Between words; also lets the next word start with the letter just signed
+  const handleSpace = useCallback(() => {
+    setSpelledLetters(prev => (prev.length === 0 || prev[prev.length - 1] === ' ' ? prev : [...prev, ' ']));
+    lastAddedLetterRef.current = null;
+  }, []);
+
+  const spelledText = spelledLetters.join('').trim().toUpperCase();
+
+  const handleCopy = useCallback(async () => {
+    if (!spelledText) return;
+    const copied = await share.copyToClipboard(spelledText);
+    showToast(copied ? `Copied "${spelledText}"` : "Couldn't copy to the clipboard", copied ? 'success' : 'error');
+  }, [spelledText]);
+
+  const handleSpeak = useCallback(() => {
+    if (!spelledText || !('speechSynthesis' in window)) return;
+    const utterance = new SpeechSynthesisUtterance(spelledText);
+    utterance.rate = 0.8;
+    speechSynthesis.speak(utterance);
+  }, [spelledText]);
 
   // Confidence percentage label for display
   const confidencePct = Math.round(confidence * 100);
@@ -340,14 +369,6 @@ function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
                 />
               )}
 
-              {spelledLetters.length > 0 && (
-                <SpellingDisplay
-                  letters={spelledLetters}
-                  onClear={handleClearSpelling}
-                  onBackspace={handleBackspace}
-                />
-              )}
-
               <div className="camera-page__device-badge">
                 <span aria-hidden="true" />
                 On-device
@@ -400,25 +421,38 @@ function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
               {spelledLetters.length > 0 && (
                 <div className="camera-page__letter-boxes" aria-label="Spelled letters">
                   {spelledLetters.map((letter, i) => (
-                    <div key={i} className="camera-page__letter-box camera-page__letter-box--filled">
-                      {letter.toUpperCase()}
-                    </div>
+                    letter === ' '
+                      ? <div key={i} className="camera-page__letter-space" aria-label="space" />
+                      : (
+                        <div key={i} className="camera-page__letter-box camera-page__letter-box--filled">
+                          {letter.toUpperCase()}
+                        </div>
+                      )
                   ))}
                 </div>
               )}
 
-              <div className="camera-page__right-actions">
-                {spelledLetters.length > 0 && (
+              {spelledLetters.length > 0 && (
+                <div className="camera-page__right-actions">
+                  <button className="camera-page__hint-btn" onClick={handleSpace}>
+                    Space
+                  </button>
                   <button className="camera-page__hint-btn" onClick={handleBackspace}>
                     ← Backspace
                   </button>
-                )}
-                {spelledLetters.length > 0 && (
+                  <button className="camera-page__hint-btn" onClick={handleCopy}>
+                    Copy
+                  </button>
+                  {'speechSynthesis' in window && (
+                    <button className="camera-page__hint-btn" onClick={handleSpeak}>
+                      Speak
+                    </button>
+                  )}
                   <button className="camera-page__skip-btn" onClick={handleClearSpelling}>
                     Clear all
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {/* Stats section */}
@@ -430,12 +464,12 @@ function SpellingMode({ onBack: handleBack }: { onBack: () => void }) {
                   <span className="camera-page__stat-lbl">Signs read</span>
                 </div>
                 <div className="camera-page__stat-item">
-                  <span className="camera-page__stat-val">{spelledLetters.length}</span>
+                  <span className="camera-page__stat-val">{spelledLetters.filter(l => l !== ' ').length}</span>
                   <span className="camera-page__stat-lbl">Letters spelled</span>
                 </div>
                 <div className="camera-page__stat-item">
                   <span className="camera-page__stat-val">
-                    {confidence > 0 ? `${confidencePct}%` : '—'}
+                    {avgConfidence !== null ? `${Math.round(avgConfidence * 100)}%` : '—'}
                   </span>
                   <span className="camera-page__stat-lbl">Avg confidence</span>
                 </div>

@@ -698,6 +698,12 @@
     flex-shrink: 0;
 }
 
+/* Edit phrase + New search, side by side */
+.results-phrase-card__compose {
+    display: flex;
+    gap: 8px;
+}
+
 /* New search button */
 .results-new-search {
     display: inline-flex;

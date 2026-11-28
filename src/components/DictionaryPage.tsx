@@ -14,6 +14,8 @@ import { print } from '../utils/print';
 import { useApp } from '../contexts/AppContext';
 import { formatSignName } from '../utils/format';
 import { buildAnimationSteps, practiceKeys } from '../utils/animationSteps';
+import { practiceUrl } from '../utils/practice';
+import { showToast } from '../utils/toast';
 import { LEVELS } from '../constants/levels';
 import { readCachedResult, writeCachedResult } from '../utils/resultCache';
 import type { TranslateResponse } from '../types';
@@ -105,9 +107,18 @@ const QUICK_TRIES = [
 const TranslateLanding: React.FC<{
     isLoading: boolean;
     onSearch: (query: string) => void;
-}> = ({ isLoading, onSearch }) => {
+    /** Text to start with ("Edit phrase" on a result); the box is focused with the cursor at the end */
+    initialDraft?: string;
+}> = ({ isLoading, onSearch, initialDraft = '' }) => {
     const { searchHistory, favorites } = useApp();
-    const [draft, setDraft] = useState('');
+    const [draft, setDraft] = useState(initialDraft);
+    const textareaRef = useRef<HTMLTextAreaElement>(null);
+    useEffect(() => {
+        const box = textareaRef.current;
+        if (!initialDraft || !box) return;
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+    }, [initialDraft]);
     const [showSaved, setShowSaved] = useState(false);
     const recent = searchHistory.slice(0, 3);
     const charCount = draft.length;
@@ -145,6 +156,7 @@ const TranslateLanding: React.FC<{
 
             <div className="translate-composer">
                 <textarea
+                    ref={textareaRef}
                     value={draft}
                     onChange={event => setDraft(event.target.value.slice(0, 300))}
                     onKeyDown={event => {
@@ -434,6 +446,8 @@ export const DictionaryPage: React.FC = () => {
     const loadingTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
     const abortControllerRef = useRef<AbortController | null>(null);
     const [result, setResult] = useState<TranslateResponse | null>(null);
+    // Text for the composer when "Edit phrase" leaves a result ('' = empty box)
+    const [editDraft, setEditDraft] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [errorReported, setErrorReported] = useState(false);
     const [rateLimitCountdown, setRateLimitCountdown] = useState(0);
@@ -475,6 +489,7 @@ export const DictionaryPage: React.FC = () => {
         const controller = new AbortController();
         abortControllerRef.current = controller;
         lastQueryRef.current = query;
+        setEditDraft('');
         // An aborted search no longer owns these, so it won't clear them itself
         clearLoadingTimers();
         clearCountdown();
@@ -588,8 +603,7 @@ export const DictionaryPage: React.FC = () => {
             setSelectedRating(null);
         } catch (err) {
             const errorMessage = err instanceof Error ? err.message : 'Failed to submit feedback';
-            announceToScreenReader(`Error: ${errorMessage}`, 'assertive');
-            alert(errorMessage);
+            showToast(`Couldn't send feedback: ${errorMessage}`, 'error');
         } finally {
             setIsSubmittingFeedback(false);
         }
@@ -607,7 +621,12 @@ export const DictionaryPage: React.FC = () => {
             <RateLimitBanner customApiKey={customApiKey} refreshKey={quotaVersion} />
 
             {showLanding && (
-                <TranslateLanding isLoading={isLoading} onSearch={handleSearch} />
+                <TranslateLanding
+                    key={editDraft}
+                    isLoading={isLoading}
+                    onSearch={handleSearch}
+                    initialDraft={editDraft}
+                />
             )}
 
             {isLoading && (
@@ -709,9 +728,26 @@ export const DictionaryPage: React.FC = () => {
                             </div>
                             <div className="results-phrase-card__actions-col">
                                 <ActionButtons result={result} />
+                                <div className="results-phrase-card__compose">
                                 <button
                                     className="results-new-search"
-                                    onClick={() => { setResult(null); setError(null); setSearchParams({}); }}
+                                    onClick={() => {
+                                        setEditDraft(result.query);
+                                        setResult(null); setError(null); setSearchParams({});
+                                    }}
+                                    aria-label="Edit this phrase"
+                                >
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                                    </svg>
+                                    Edit phrase
+                                </button>
+                                <button
+                                    className="results-new-search"
+                                    onClick={() => {
+                                        setEditDraft('');
+                                        setResult(null); setError(null); setSearchParams({});
+                                    }}
                                     aria-label="Start a new search"
                                 >
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -719,6 +755,7 @@ export const DictionaryPage: React.FC = () => {
                                     </svg>
                                     New search
                                 </button>
+                                </div>
                             </div>
                         </div>
                         <div className="results-phrase-card__divider" />
@@ -772,9 +809,7 @@ export const DictionaryPage: React.FC = () => {
                         <button
                             className="practice-cta"
                             onClick={() => {
-                                const words = practiceKeys(result.signs);
-                                try { sessionStorage.setItem('asl_practice_words', JSON.stringify(words)); } catch { /* ignore */ }
-                                navigate('/learn?practice=1');
+                                navigate(practiceUrl(practiceKeys(result.signs)));
                             }}
                         >
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">

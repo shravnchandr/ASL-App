@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef, memo } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { SignAnimator } from './learn/SignAnimator';
 import { formatSignName } from '../utils/format';
 import type { SignData, SignMetadata, SignMetadataEntry } from '../types';
 import { loadSignData } from '../utils/signDataLoader';
+import { SEARCH_SHORTCUT } from '../utils/shortcut';
 import './SignBrowserPage.css';
 
 type CategoryFilter = 'all' | 'alphabet' | 'numbers' | 'months' | 'common' | 'greetings' | 'family' | 'verified';
@@ -128,6 +130,17 @@ export const SignBrowserPage: React.FC = () => {
         return () => window.removeEventListener('keydown', handleKey);
     }, []);
 
+    // Arriving from ⌘K or the header's Search… button: focus the search box once,
+    // then drop the flag so a reload or Back doesn't focus it again
+    const location = useLocation();
+    const navigate = useNavigate();
+    const focusSearch = (location.state as { focusSearch?: boolean } | null)?.focusSearch === true;
+    useEffect(() => {
+        if (!focusSearch) return;
+        searchInputRef.current?.focus();
+        navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+    }, [focusSearch, navigate, location.pathname, location.search]);
+
     useEffect(() => {
         abortRef.current = new AbortController();
         const { signal } = abortRef.current;
@@ -238,7 +251,7 @@ export const SignBrowserPage: React.FC = () => {
                             </svg>
                         </button>
                     )}
-                    <kbd className="sbp__search-kbd">⌘ K</kbd>
+                    <kbd className="sbp__search-kbd">{SEARCH_SHORTCUT}</kbd>
                 </div>
 
                 {/* Category filters */}
@@ -274,8 +287,19 @@ export const SignBrowserPage: React.FC = () => {
                     <div className="sbp__loading">Loading signs…</div>
                 ) : filteredSigns.length === 0 ? (
                     <div className="sbp__empty">
-                        No signs found{searchQuery ? ` for "${searchQuery}"` : ''}.
-                        {searchQuery && <button className="sbp__clear-link" onClick={() => setSearchQuery('')}>Clear search</button>}
+                        No signs found{searchQuery.trim() ? ` for "${searchQuery.trim()}"` : ''}.
+                        {searchQuery.trim() && (
+                            <>
+                                {/* The library has 100 signs; anything else can still be translated */}
+                                <button
+                                    className="sbp__translate-cta"
+                                    onClick={() => navigate(`/translate?q=${encodeURIComponent(searchQuery.trim())}`)}
+                                >
+                                    Translate “{searchQuery.trim()}” with AI →
+                                </button>
+                                <button className="sbp__clear-link" onClick={() => setSearchQuery('')}>Clear search</button>
+                            </>
+                        )}
                     </div>
                 ) : (
                     <div className="sbp__sections">

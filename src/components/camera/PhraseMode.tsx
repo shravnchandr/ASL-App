@@ -103,6 +103,17 @@ function savedModel(): PhraseBundleId {
   return DEFAULT_PHRASE_BUNDLE;
 }
 
+// Remembered so whoever evaluates the model doesn't reopen it every visit
+const DIAGNOSTICS_KEY = 'asl_phrase_diagnostics_open';
+
+function savedDiagnosticsOpen(): boolean {
+  try {
+    return localStorage.getItem(DIAGNOSTICS_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 const IDLE_STATUS: LiveStatus = { body: false, left: false, right: false, signing: false, facing: true };
 const MAX_ATTEMPTS = 30;
 const ATTEMPTS_WITH_FRAMES = 10;
@@ -185,6 +196,11 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
 
   const [status, setStatus] = useState<LiveStatus>(IDLE_STATUS);
   const [attempts, setAttempts] = useState<Attempt[]>([]);
+  const [diagnosticsOpen, setDiagnosticsOpenState] = useState(savedDiagnosticsOpen);
+  const setDiagnosticsOpen = useCallback((open: boolean) => {
+    setDiagnosticsOpenState(open);
+    try { localStorage.setItem(DIAGNOSTICS_KEY, String(open)); } catch { /* storage unavailable */ }
+  }, []);
   const [isRecognizing, setIsRecognizing] = useState(false);
   const [handMode, setHandMode] = useState<HandMode>('both');
   // Read by the frame loop's segment handler without restarting the loop
@@ -603,6 +619,24 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
           )}
         </div>
 
+        {/* Framing advice stays visible: it changes what the user should do */}
+        {latest && (latest.shoulderRatio < 0.3 || latest.shoulderRatio > 0.5) && (
+          <p className="phrase-mode__note">
+            Your framing does not match what the model was trained on (shoulder ratio{' '}
+            {latest.shoulderRatio.toFixed(2)}, usually about 0.40), for example if you are turned or leaning.
+          </p>
+        )}
+
+        {/* Timing and the evaluation export, folded away so the default view stays calm */}
+        <details
+          className="phrase-mode__diagnostics"
+          open={diagnosticsOpen}
+          onToggle={e => setDiagnosticsOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary className="phrase-mode__diagnostics-summary">
+            Diagnostics &amp; evaluation
+            {attempts.length > 0 && <span className="phrase-mode__diagnostics-count">{attempts.length} attempts</span>}
+          </summary>
         <div className="camera-page__stats-section">
           <div className="camera-page__stats-label">Last segment</div>
           <div className="camera-page__stats-grid">
@@ -627,12 +661,6 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
               <span className="camera-page__stat-lbl">Shoulder ratio</span>
             </div>
           </div>
-          {latest && (latest.shoulderRatio < 0.3 || latest.shoulderRatio > 0.5) && (
-            <p className="phrase-mode__note">
-              Shoulder ratio is usually about 0.40. A very different value means the framing does not
-              match what the model was trained on, for example if you are turned or leaning.
-            </p>
-          )}
           {shortCount > 0 && (
             <p className="phrase-mode__note">
               {shortCount} of {attempts.length} segments were under {MIN_FRAMES} frames.
@@ -682,6 +710,7 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
             </ul>
           </div>
         )}
+        </details>
 
         <div className="camera-page__privacy">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none">

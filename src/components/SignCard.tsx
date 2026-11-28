@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { LEVELS } from '../constants/levels';
 import type { ASLSign } from '../types';
 import type { SignData } from '../types/index';
 import { SignAnimator } from './learn/SignAnimator';
 import { loadSignData } from '../utils/signDataLoader';
 import { signLibraryKey } from '../utils/animationSteps';
+import { practiceUrl } from '../utils/practice';
 import './SignCard.css';
 
 const LETTER_SHAPES: Record<string, string> = {
@@ -85,6 +86,7 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
 
     const letters = sign.fingerspell_letters ?? [];
     // null for word glosses like the pronoun "I", which must not borrow the letter I
+    const navigate = useNavigate();
     const libraryKey = signLibraryKey(sign);
     const signLevel = findSignLevel(libraryKey);
     const isSingleLetter = libraryKey !== null && /^[a-z]$/.test(libraryKey);
@@ -184,7 +186,15 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount }) =
                                 {(signLevel || isSingleLetter) && (
                                     <div className="sign-card__practice">
                                         {signLevel && (
-                                            <Link to="/learn" className="sign-card__practice-btn sign-card__practice-btn--learn">
+                                            <Link
+                                                to="/learn?practice=1"
+                                                className="sign-card__practice-btn sign-card__practice-btn--learn"
+                                                onClick={e => {
+                                                    // Start practice on this sign, like "Practice these signs" does
+                                                    e.preventDefault();
+                                                    if (libraryKey) navigate(practiceUrl([libraryKey]));
+                                                }}
+                                            >
                                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                                     <path d="M12 14L9 5L6 14M12 14H6M19 14L16 5L13 14M19 14H13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                                                     <path d="M5 19H19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />

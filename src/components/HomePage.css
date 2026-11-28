@@ -118,6 +118,10 @@
 }
 
 .sotd-card__also-seen {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
     font-size: 14.5px;
     color: var(--md-sys-color-on-surface-variant);
     line-height: 1.5;
@@ -136,6 +140,12 @@
     border: 1px solid var(--md-sys-color-outline-variant);
     font-size: 12px;
     color: var(--md-sys-color-on-surface-variant);
+    text-decoration: none;
+}
+
+.sotd-card__also-chip:hover {
+    border-color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-primary);
 }
 
 .sotd-card__actions {
