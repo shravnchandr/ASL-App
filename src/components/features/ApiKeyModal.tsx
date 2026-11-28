@@ -90,7 +90,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onClose }) => 
                                 <li>
                                     Visit{' '}
                                     <a
-                                        href="https://makersuite.google.com/app/apikey"
+                                        href="https://aistudio.google.com/apikey"
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="external-link"

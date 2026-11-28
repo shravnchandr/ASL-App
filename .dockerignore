@@ -42,8 +42,10 @@ Thumbs.db
 logs/
 *.log
 
-# Database
+# Database (and SQLite's WAL side files)
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 
 # Git
@@ -75,3 +77,6 @@ data/
 mediapipe_models/
 saved_models/
 alphabet_translate/
+
+# Golden test fixtures (~25 MB): only the test suite reads them, not the build
+src/test/fixtures/

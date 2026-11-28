@@ -4,3 +4,5 @@
 .git
 .github
 #!include:.gitignore
+# Golden test fixtures (~25 MB): only the test suite reads them, not the build
+src/test/fixtures/

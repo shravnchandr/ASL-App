@@ -29,7 +29,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 **100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click.
 
-**SM-2 Spaced Repetition** — The learning module schedules signs for review using the SM-2 algorithm (ease factor, interval, repetitions). Ten progressive levels unlock at 80% mastery, with four exercise types ranging from multiple-choice to free recall and live camera practice. Sessions auto-save to localStorage so you can resume mid-session after navigating away — the level card shows "Resume session" when an incomplete session exists.
+**SM-2 Spaced Repetition** — The learning module schedules signs for review using the SM-2 algorithm (ease factor, interval, repetitions). Ten progressive levels unlock at 80% mastery, with three exercise types: pick the word for a sign, pick the sign for a word, and free recall. Sessions auto-save to localStorage so you can resume mid-session after navigating away — the level card shows "Resume session" when an incomplete session exists.
 
 **Live Camera Recognition** — A TensorFlow.js classifier (36 classes: A–Z + 0–9; accuracy to be re-measured on held-out signers) runs entirely in-browser via MediaPipe Hands (Tasks Vision API v0.10.32). Hold a sign for 1 second to add it to a spelled word — no server round-trip.
 
@@ -52,7 +52,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 ### Prerequisites
 
 - Node.js 20+, Python 3.11+
-- [Google Gemini API key](https://makersuite.google.com/app/apikey) (free tier available)
+- [Google Gemini API key](https://aistudio.google.com/apikey) (free tier available)
 
 ### Local Development
 
