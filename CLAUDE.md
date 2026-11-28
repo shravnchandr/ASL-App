@@ -533,7 +533,7 @@ The app has three modes accessible from the home page (`/`):
 
 **Key Components:**
 - `SignAnimator.tsx` - Canvas-based MediaPipe landmark renderer. Frames are drawn from the playback loop; React state holds the frame only at `size="large"`, which shows the counter. A theme change redraws the **current** frame (a paused animation used to jump to frame 0). The hand-zoom panel falls back to the left hand and clears when neither hand has enough points
-- `PlaybackControls.tsx` - Animation speed and playback controls
+- `PlaybackControls.tsx` - Replay, play/pause, speed (0.5×/0.75×/1×, saved through `usePlayerPrefs`) and Mirror
 - `ExerciseCard.tsx` - Exercise wrapper with progress and feedback
 - `SignToWordExercise.tsx` - Show animation, pick word (easiest)
 - `WordToSignExercise.tsx` - Show word, pick animation (medium)
@@ -739,16 +739,20 @@ The camera feature runs entirely in the browser using:
 ```
 public/models/asl-classifier/
 ├── model.json          # TensorFlow.js model topology
-├── group1-shard1of1.bin  # Model weights (~150KB)
+├── group1-shard1of1.bin  # Model weights (~210KB)
 ├── labels.json         # Class labels ["0", "1", ..., "9", "a", "b", ..., "z"]
 └── scaler.json         # StandardScaler params {mean: [], scale: []}
 ```
 
-**Model Specifications:**
-- Input: 63 features (21 landmarks × 3 coordinates)
-- Output: 36 classes (digits 0-9 + letters A-Z)
-- Test accuracy: not yet measured without leakage (the old 95.5% came from a split that leaked test data); to be replaced by a retrained model with signer-independent scores
-- Format: TensorFlow.js LayersModel (converted from PyTorch)
+**Model Specifications** (retrained November 2026 in the separate `alphanum-cld` project; its `reports/REPORT.md` has the full evaluation):
+- Input: 63 features: the Hand Landmarker's 21 `worldLandmarks` × xyz (the same tracker file and 0.7 thresholds as `useHandDetection`), then `(v - mean) / scale` from `scaler.json`
+- Model: MLP 63 → 256 → 128 → 36, logits out (the app applies softmax). Trained with mirroring, so left and right hands score alike
+- Output: 36 classes (digits 0-9 + letters A-Z), `labels.json` order unchanged
+- Training data: Massey (5 signers), ASL-HG (10 participants), Surrey "Spelling It Out" (5 signers), Arda Mavi digits and grassknoted ASL Alphabet (no signer labels: one group each), with near-duplicates removed (45,708 samples). ASL-HG pictures filed under two participants are dropped
+- **Accuracy on people the model never saw** (leave one signer group out): **91%** averaged over the five datasets, leaving out the classes a single frame cannot tell apart; 84% with them; 82.4% pooled over all samples (weighted towards the two video-frame datasets). On a whole dataset it never saw: 77% (86% leaving those classes out). Quote these, never a random-split figure (the previous model's 95.5% came from a split that leaked test data)
+- **Classes a single frame can't separate**: 2/V, 6/W, 9/F and 0/O are the same handshape in ASL (about half of each pair is read as its partner); J and Z need motion (Z is read as 1 most of the time)
+- All of this is on still photos and video frames from those datasets, not yet on the app's live camera
+- Format: TensorFlow.js LayersModel, exported directly from PyTorch; checked in TF.js 4.22 against PyTorch on 200 inputs (same top-1 on all, largest probability difference 3×10⁻⁷)
 
 ### Camera Components
 
@@ -911,25 +915,9 @@ MODEL_KEY: 'asl_phrase_model'                   // Phrase mode: chosen model bun
 
 ### Model Conversion (Development)
 
-The TensorFlow.js model was converted from PyTorch:
+The current model is trained and exported by the separate `alphanum-cld` project (`scripts/train.py --eval` for the leave-one-signer-out and leave-one-dataset-out evaluation, `--final` to train on everything and write the four TF.js files, `scripts/verify_tfjs.mjs` to compare TF.js with PyTorch). To update the app, copy its `output/asl-classifier/` files over `public/models/asl-classifier/` (the service worker's `MODEL_FILES` names stay the same, so pages switch to the new bundle as a whole).
 
-```bash
-# Training scripts (not committed, in .gitignore)
-alphabet_translate/
-├── data_processing.py    # Dataset preparation
-├── model_training.py     # PyTorch model training
-└── live_recognition.py   # Local testing script
-
-# Saved artifacts (not committed, in .gitignore)
-saved_models/
-├── hand_landmark_model_state.pth  # PyTorch weights
-└── scaler.pkl                     # sklearn StandardScaler
-```
-
-**Conversion Pipeline:**
-```
-PyTorch (.pth) → ONNX (.onnx) → TensorFlow SavedModel → TensorFlow.js
-```
+The old `alphabet_translate/` scripts (PyTorch → ONNX → TensorFlow → TF.js, still in `.gitignore`) produced the previous model and are no longer used.
 
 ### Adding Support for More Signs
 

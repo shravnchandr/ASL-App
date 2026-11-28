@@ -27,13 +27,13 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 **Deterministic Fingerspelling** — Proper nouns are detected through a 3-layer pipeline (Grammar Agent gloss conventions → KB context injection → Python post-processing), not LLM output. Multi-word proper nouns like "New York City" collapse into a single fingerspelled token with a letter-by-letter breakdown on the sign card.
 
-**100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click.
+**100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators; tap a sign card's preview to play that sign, and the card being played is highlighted. Every player shares one saved speed (0.5×, 0.75×, 1×) and a Mirror setting (as in a mirror, or as seen facing the signer), and the sentence player can loop. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click; a word that isn't in the library offers to translate it with AI instead.
 
 **SM-2 Spaced Repetition** — The learning module schedules signs for review using the SM-2 algorithm (ease factor, interval, repetitions). Ten progressive levels unlock at 80% mastery, with three exercise types: pick the word for a sign, pick the sign for a word, and free recall. Sessions auto-save to localStorage so you can resume mid-session after navigating away — the level card shows "Resume session" when an incomplete session exists.
 
-**Live Camera Recognition** — A TensorFlow.js classifier (36 classes: A–Z + 0–9; accuracy to be re-measured on held-out signers) runs entirely in-browser via MediaPipe Hands (Tasks Vision API v0.10.32). Hold a sign for 1 second to add it to a spelled word — no server round-trip.
+**Live Camera Recognition** — A TensorFlow.js classifier (36 classes: A–Z + 0–9; about 91% on people it never saw, leaving out look-alike handshapes such as 2/V) runs entirely in-browser via MediaPipe Hands (Tasks Vision API v0.10.32). Hold a sign for 1 second to add it to a spelled word, with Space, Backspace, Copy and Speak — no server round-trip. 2/V, 6/W, 9/F and 0/O are the same handshape in ASL, and J and Z need motion, so a single frame can't tell those apart.
 
-**Phrase Mode (experimental)** — The camera page's Phrases switch reads continuous signing: MediaPipe pose, hand and face landmarks feed a 250-sign CTC model running in the browser with ONNX Runtime Web. Each sign is shown with the model's score and runners-up, and low scores are marked "Not sure". Two models can be compared from a Model control (the default `phrases05` and the newer `phrases07`). This is an early research model trained on stitched single-sign clips and is not yet validated on real signing; attempts can be saved as landmark-only JSON (never video) for evaluation.
+**Phrase Mode (experimental)** — The camera page's Phrases switch reads continuous signing: MediaPipe pose, hand and face landmarks feed a 250-sign CTC model running in the browser with ONNX Runtime Web. Each sign is shown with the model's score and runners-up, and low scores are marked "Not sure". Two models can be compared from a Model control (the default `phrases05` and the newer `phrases07`). "Try signing" suggests six signs both models read reliably, and the full 250-sign vocabulary is searchable; timing and the evaluation tools sit in a collapsed "Diagnostics & evaluation" section. This is an early research model trained on stitched single-sign clips and is not yet validated on real signing; attempts can be saved as landmark-only JSON (never video) for evaluation.
 
 **Production Infrastructure** — Optional Gemini context caching for the grammar prompt (off by default; see docs/caching.md). Dual-layer caching (Redis + in-memory LRU) handles repeat translations. PWA with Service Worker: the app shell, sign data and, after one online visit to each camera mode, the recognition models work offline (translation always needs the network). Rate limiting, security headers, and privacy-preserving analytics with IP hashing.
 
@@ -146,7 +146,7 @@ Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), wh
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (162 frontend tests), pytest (114 backend tests) |
+| Testing | Vitest (224 frontend tests), pytest (158 backend tests) |
 
 ---
 
