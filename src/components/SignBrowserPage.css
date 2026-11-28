@@ -188,9 +188,16 @@
 /* ── Sort row ─────────────────────────────────── */
 .sbp__sort-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     margin-bottom: 20px;
+}
+
+.sbp__result-count,
+.sbp__sort-btn {
+    white-space: nowrap;
 }
 
 .sbp__play-opts {
@@ -367,6 +374,42 @@
     font-weight: 500;
 }
 
+/* Why a search found this card ("matches “restroom”", "Months") */
+.sbp-card__note {
+    padding: 0 10px 8px;
+    margin-top: -4px;
+    font-size: 0.6875rem;
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.85;
+    overflow-wrap: anywhere;
+}
+
+/* Search results are ranked, so the sort control becomes a plain label */
+.sbp__sort-btn--static {
+    cursor: default;
+    border-color: transparent;
+}
+
+/* Related in the library: not matches, shown above "Translate with AI" */
+.sbp__related {
+    max-width: 520px;
+    margin: 20px auto 4px;
+    text-align: left;
+}
+
+.sbp__related-label {
+    margin-bottom: 8px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.sbp__grid--related {
+    grid-template-columns: repeat(auto-fill, minmax(148px, 160px));
+}
+
 /* ── States ───────────────────────────────────── */
 .sbp__loading,
 .sbp__empty {
@@ -436,5 +479,12 @@
     }
     .sbp-card:hover {
         transform: none;
+    }
+}
+
+/* Phones: the frame count would squeeze the sign's name to "M…" */
+@media (max-width: 480px) {
+    .sbp-card__frames {
+        display: none;
     }
 }

@@ -12,7 +12,7 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async () => ({
-        json: async () => ({ signs: { hello: { category: 'common' }, thank_you: { category: 'common' } } }),
+        json: async () => ({ signs: Object.fromEntries(['hello', 'thank_you', 'mother', 'family', 'water', 'bathroom', 'a'].map(k => [k, { category: k === 'a' ? 'alphabet' : 'common' }])) }),
     })));
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} });
     container = document.createElement('div');
@@ -55,6 +55,10 @@ function type(value: string) {
     search().dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+const names = () => [...container.querySelectorAll('.sbp-card__name')].map(n => n.textContent);
+const notes = () => [...container.querySelectorAll('.sbp-card__note')].map(n => n.textContent);
+const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent?.includes(text));
+
 describe('SignBrowserPage', () => {
     it('focuses search when opened from ⌘K or the header Search button', async () => {
         await renderAt({ focusSearch: true });
@@ -73,5 +77,30 @@ describe('SignBrowserPage', () => {
         expect(cta.textContent).toBe('Translate “grandmother” with AI →');
         await act(async () => { cta.click(); });
         expect(container.querySelector('[data-testid="translate"]')!.textContent).toBe('?q=grandmother');
+    });
+
+    it('finds a same-meaning word and says why', async () => {
+        await renderAt(null);
+        await act(async () => { type('mom'); });
+        expect(names()).toEqual(['Mother']);
+        expect(notes()).toEqual(['matches “mom”']);
+    });
+
+    it('offers matches a category tab hides instead of a dead end', async () => {
+        await renderAt(null);
+        await act(async () => { button('Family')!.click(); });
+        await act(async () => { type('restroom'); });
+        expect(names()).toEqual([]);
+        expect(button('with AI')).toBeUndefined();
+        await act(async () => { button('Show 1 match in all signs')!.click(); });
+        expect(names()).toEqual(['Bathroom']);
+    });
+
+    it('shows related signs apart from matches, above the translate button', async () => {
+        await renderAt(null);
+        await act(async () => { type('dad'); });
+        expect(container.textContent).toContain('No signs found for "dad"');
+        expect(container.querySelector('.sbp__related')!.textContent).toContain('Family');
+        expect(button('with AI')!.textContent).toBe('Translate “dad” with AI →');
     });
 });
