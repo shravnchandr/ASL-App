@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,7 +40,13 @@ afterEach(async () => {
 /** Shows where the router is and what state it carries */
 function Where() {
     const location = useLocation();
-    return <div data-testid="where">{location.pathname} {JSON.stringify(location.state)}</div>;
+    const navigate = useNavigate();
+    return (
+        <>
+            <div data-testid="where">{location.pathname} {JSON.stringify(location.state)}</div>
+            <button data-testid="back" onClick={() => navigate(-1)} />
+        </>
+    );
 }
 
 async function renderLayout() {
@@ -80,6 +86,17 @@ describe('Layout', () => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
         });
         expect(where()).toBe('/dictionary {"focusSearch":true}');
+    });
+
+    it("doesn't stack dictionary entries when ⌘K is pressed there again", async () => {
+        await renderLayout();
+        const press = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }));
+        await act(async () => { press(); });
+        await act(async () => { press(); });
+        await act(async () => { press(); });
+        expect(where()).toContain('/dictionary');
+        await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="back"]')!.click(); });
+        expect(where()).toMatch(/^\/ /); // one Back leaves the dictionary
     });
 
     it('updates the header streak when a lesson adds XP', async () => {

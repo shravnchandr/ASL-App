@@ -1,5 +1,5 @@
 import React, { Suspense, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeSwitcher } from './features/ThemeSwitcher';
 import { ApiKeyModal } from './features/ApiKeyModal';
 import { GeneralFeedbackModal } from './features/GeneralFeedbackModal';
@@ -51,8 +51,13 @@ export const Layout: React.FC = () => {
     const [menuOpen, setMenuOpen] = useState(false);
     const menuButtonRef = React.useRef<HTMLButtonElement>(null);
     const navigate = useNavigate();
-    // Asks the dictionary to focus its search box when it opens
-    const openSearch = React.useCallback(() => navigate('/dictionary', { state: { focusSearch: true } }), [navigate]);
+    // Asks the dictionary to focus its search box when it opens. Already there, it
+    // replaces the entry, so repeated ⌘K doesn't make Back take several presses
+    const { pathname } = useLocation();
+    const openSearch = React.useCallback(
+        () => navigate('/dictionary', { state: { focusSearch: true }, replace: pathname === '/dictionary' }),
+        [navigate, pathname],
+    );
     const streak = useStreak();
 
     const handleGeneralFeedbackSubmit = async (category: string, feedbackText: string, email?: string) => {

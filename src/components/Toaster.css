@@ -31,7 +31,8 @@
 
 .toast--error {
     background: var(--md-sys-color-error);
-    color: #fff;
+    /* Paired with the error colour in every theme (dark: pale pink on dark text) */
+    color: var(--md-sys-color-on-error);
 }
 
 .toast__close {

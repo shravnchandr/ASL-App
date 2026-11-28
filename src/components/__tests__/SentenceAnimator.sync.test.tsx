@@ -110,6 +110,19 @@ describe('SentenceAnimator and the sign cards', () => {
         expect(active.at(-1)).toBe(0);
     });
 
+    it('rests on a sign with an animation when playback ends, even if the first has none', async () => {
+        const { SentenceAnimator } = await import('../SentenceAnimator');
+        const words: AnimationStep[] = [
+            { key: 'nothing', label: 'NOTHING', isFingerspelled: false, signIndex: 0 },
+            { key: 'hello', label: 'HELLO', isFingerspelled: false, signIndex: 1 },
+        ];
+        await act(async () => { root = createRoot(container); root.render(<SentenceAnimator words={words} />); });
+        await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+        await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Play sentence"]')!.click(); });
+        await act(async () => { end(); });
+        expect(player()).toMatch(/^hello stopped/); // not a blank canvas
+    });
+
     it('plays at the chosen speed and orientation, and remembers them', async () => {
         await mount();
         expect(player()).toContain('1x mirrored');

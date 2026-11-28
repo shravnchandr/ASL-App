@@ -106,7 +106,9 @@ export const SentenceAnimator = forwardRef<SentenceAnimatorHandle, SentenceAnima
         } else {
             setPlayState('idle');
             setIsPlaying(false);
-            setCurrentIndex(0);
+            // Rest on the first sign that has an animation (index 0 may have none,
+            // which would leave the canvas blank)
+            setCurrentIndex(findNextAvailable(0) ?? 0);
         }
     }, [currentIndex, findNextAvailable, prefs.loop]);
 
