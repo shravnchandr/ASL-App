@@ -533,7 +533,7 @@ The app has three modes accessible from the home page (`/`):
 
 **Key Components:**
 - `SignAnimator.tsx` - Canvas-based MediaPipe landmark renderer. Frames are drawn from the playback loop; React state holds the frame only at `size="large"`, which shows the counter. A theme change redraws the **current** frame (a paused animation used to jump to frame 0). The hand-zoom panel falls back to the left hand and clears when neither hand has enough points
-- `PlaybackControls.tsx` - Animation speed and playback controls
+- `PlaybackControls.tsx` - Replay, play/pause, speed (0.5×/0.75×/1×, saved through `usePlayerPrefs`) and Mirror
 - `ExerciseCard.tsx` - Exercise wrapper with progress and feedback
 - `SignToWordExercise.tsx` - Show animation, pick word (easiest)
 - `WordToSignExercise.tsx` - Show word, pick animation (medium)
