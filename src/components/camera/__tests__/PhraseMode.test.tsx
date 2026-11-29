@@ -120,7 +120,7 @@ describe('PhraseMode model switch', () => {
         camera.isReady = true;
         await view.rerender();
 
-        models['frozen-phrases07'] = { loading: false, error: 'The phrase model on the server does not match' };
+        models['frozen-phrases07'] = { loading: false, error: 'The sign recognition model on the server does not match' };
         await act(async () => { modelButton(/phrases07/).click(); });
         expect(container.textContent).toContain('does not match');
         expect(stopCamera).toHaveBeenCalled();

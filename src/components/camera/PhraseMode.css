@@ -2,7 +2,7 @@
  * PhraseMode Styles — extends the CameraPage two-panel layout
  */
 
-/* ── Letters / Phrases switch (rendered by CameraPage) ── */
+/* ── Letters / Signs switch (rendered by CameraPage) ── */
 .camera-mode-switch {
   display: flex;
   justify-content: center;

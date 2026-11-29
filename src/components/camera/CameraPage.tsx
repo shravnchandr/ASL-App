@@ -14,6 +14,7 @@ import { HandGuide } from './HandGuide';
 import { CameraTutorial } from './CameraTutorial';
 import './CameraPage.css';
 import './PhraseMode.css';
+import { modeFromSearch, type CameraMode } from '../../utils/cameraMode';
 
 // Pulls in ONNX Runtime and three more MediaPipe models — only on demand
 const PhraseMode = lazy(() => import('./PhraseMode'));
@@ -23,23 +24,24 @@ interface CameraPageProps {
 }
 
 type CameraState = 'loading' | 'permission' | 'active' | 'error';
-type CameraMode = 'letters' | 'phrases';
 
 // Target frame rate for hand detection (lower = less CPU usage)
 const TARGET_FPS = 15;
 const FRAME_INTERVAL = 1000 / TARGET_FPS;
 
+// The second mode recognizes individual signs from a 250-sign vocabulary (one or
+// several in a row). It is called "Signs", not "Phrases": the model was trained
+// and measured on single signs and is not validated on real phrases. Its internal
+// id stays 'phrases' (PhraseMode, the sign-phrases model folder)
 const MODES: { id: CameraMode; label: string; beta?: boolean }[] = [
   { id: 'letters', label: 'Letters' },
-  { id: 'phrases', label: 'Phrases', beta: true },
+  { id: 'phrases', label: 'Signs', beta: true },
 ];
+
 
 export default function CameraPage({ onBack }: CameraPageProps) {
   const handleBack = onBack ?? (() => { window.location.href = '/'; });
-  // /camera?mode=phrases opens phrase mode directly
-  const [mode, setMode] = useState<CameraMode>(() =>
-    new URLSearchParams(window.location.search).get('mode') === 'phrases' ? 'phrases' : 'letters'
-  );
+  const [mode, setMode] = useState<CameraMode>(() => modeFromSearch(window.location.search));
 
   return (
     <>

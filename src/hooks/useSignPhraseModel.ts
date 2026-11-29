@@ -46,7 +46,7 @@ async function fetchBundleFile(id: PhraseBundleId, file: BundleFile): Promise<Ar
   if (!response.ok) throw new Error(`Failed to load ${file}: ${response.statusText}`);
   const data = await response.arrayBuffer();
   if (await sha256Hex(data) !== expected) {
-    throw new Error('The phrase model on the server does not match this version of the app. Reload the page.');
+    throw new Error('The sign recognition model on the server does not match this version of the app. Reload the page.');
   }
   return data;
 }
@@ -123,7 +123,7 @@ export function useSignPhraseModel(bundleId: PhraseBundleId = DEFAULT_PHRASE_BUN
       .then(() => { if (isCurrent) setSettled({ id: bundleId, error: null }); })
       .catch(err => {
         if (isCurrent) {
-          setSettled({ id: bundleId, error: err instanceof Error ? err.message : 'Failed to load the phrase model' });
+          setSettled({ id: bundleId, error: err instanceof Error ? err.message : 'Failed to load the sign recognition model' });
         }
       });
 

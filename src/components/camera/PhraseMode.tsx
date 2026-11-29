@@ -437,7 +437,7 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
           <div className="camera-page__loading-steps">
             {[
               { done: !landmarksLoading, text: 'Body, hand and face tracking' },
-              { done: !modelLoading, text: 'Sign-phrase model (27 MB)' },
+              { done: !modelLoading, text: 'Sign recognition model (27 MB)' },
             ].map(step => (
               <div
                 key={step.text}
@@ -529,7 +529,7 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
       {/* RIGHT: info panel */}
       <div className="camera-page__right">
         <div className="camera-page__right-top">
-          <div className="camera-page__your-turn">Phrases · experimental</div>
+          <div className="camera-page__your-turn">Signs · experimental</div>
           <h2 className="camera-page__spell-heading">{heading}</h2>
           <p className="camera-page__instruction">{instruction}</p>
 
