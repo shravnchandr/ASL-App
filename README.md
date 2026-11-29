@@ -145,7 +145,7 @@ One time, after steps 1–2 (`PROJECT_ID`, `PROJECT_NUMBER` as above; `REPO=shra
 
 ```bash
 REGION=us-central1
-gcloud services enable iamcredentials.googleapis.com sts.googleapis.com
+gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 
 # The repository the workflow pushes to, kept to two images
 gcloud artifacts repositories create asl-app --repository-format=docker --location=$REGION
@@ -169,7 +169,9 @@ gcloud iam workload-identity-pools providers create-oidc asl-app --location=glob
 gcloud iam service-accounts add-iam-policy-binding $SA --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/$REPO"
 
-# Tell the workflow (repository variables, not secrets: none of these is a credential)
+# Tell the workflow: repository variables, not secrets (none of these is a credential),
+# and not environment variables: the job's `if:` reads GCP_PROJECT_ID before it enters
+# the production environment, so a variable set only there would keep it skipped
 gh variable set GCP_PROJECT_ID --body "$PROJECT_ID"
 gh variable set GCP_REGION --body "$REGION"
 gh variable set GCP_DEPLOY_SERVICE_ACCOUNT --body "$SA"
