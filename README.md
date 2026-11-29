@@ -35,7 +35,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 **Phrase Mode (experimental)** — The camera page's Phrases switch reads continuous signing: MediaPipe pose, hand and face landmarks feed a 250-sign CTC model running in the browser with ONNX Runtime Web. Each sign is shown with the model's score and runners-up, and low scores are marked "Not sure". Two models can be compared from a Model control (the default `phrases05` and the newer `phrases07`). "Try signing" suggests six signs both models read reliably, and the full 250-sign vocabulary is searchable; timing and the evaluation tools sit in a collapsed "Diagnostics & evaluation" section. This is an early research model trained on stitched single-sign clips and is not yet validated on real signing; attempts can be saved as landmark-only JSON (never video) for evaluation.
 
-**Production Infrastructure** — Optional Gemini context caching for the grammar prompt (off by default; see docs/caching.md). Dual-layer caching (Redis + in-memory LRU) handles repeat translations. PWA with Service Worker: the app shell, sign data and, after one online visit to each camera mode, the recognition models work offline (translation always needs the network). Rate limiting, security headers, and privacy-preserving analytics with IP hashing.
+**Production Infrastructure** — One Gemini call per translation with a fallback model, so the free tier serves about four times as many translations as before. Dual-layer caching (Redis + in-memory LRU) handles repeat translations. PWA with Service Worker: the app shell, sign data and, after one online visit to each camera mode, the recognition models work offline (translation always needs the network). Rate limiting, security headers, and privacy-preserving analytics with IP hashing.
 
 ---
 
@@ -188,7 +188,7 @@ The job runs in a GitHub environment called `production` (created on the first r
 | Layer | Technologies |
 |-------|-------------|
 | Frontend | React 18.3, TypeScript 5.9, Vite 7, custom Calm design system |
-| Backend | FastAPI, Python 3.11+, Google Gemini 2.5 Flash |
+| Backend | FastAPI, Python 3.11+, Google Gemini 3.1 Flash-Lite (3.5 Flash-Lite as fallback) |
 | Browser ML | TensorFlow.js, MediaPipe Tasks Vision (hands, pose, face), ONNX Runtime Web |
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
@@ -199,12 +199,38 @@ The job runs in a GitHub environment called `production` (created on the first r
 
 ## Architecture
 
-The backend makes **one Gemini call per phrase**: it reorders the English into ASL gloss order using 11 documented grammar rules and describes every sign, grounded by a verified knowledge base; the server then checks and verifies the answer. It uses Gemini 3.1 Flash-Lite and falls back to 3.5 Flash-Lite when the first is out of quota or busy (each has its own free quota). `scripts/eval_pipeline.py` checks a model or prompt change against 31 phrases. Results are cached at two layers (Redis + in-memory LRU). Gemini's explicit context cache for the Grammar Agent's prompt is optional and off by default (`ENABLE_GRAMMAR_CACHE`): it is billed per hour, which costs more than it saves on a scale-to-zero host with little traffic (see [docs/caching.md](docs/caching.md)).
+The backend makes **one Gemini call per phrase**: it reorders the English into ASL gloss order using 11 documented grammar rules and describes every sign, grounded by a verified knowledge base; the server then checks and verifies the answer. It uses Gemini 3.1 Flash-Lite and falls back to 3.5 Flash-Lite when the first is out of quota or busy (each has its own free quota). `scripts/eval_pipeline.py` checks a model or prompt change against 31 phrases. Results are cached at two layers (Redis + in-memory LRU), so a repeated phrase costs no Gemini request.
+
+### Choosing the AI model (November 2026)
+
+The app runs on Gemini's **free tier**, so the model had to be free, reliable under load, and accurate at ASL grammar. Older models are closed to new keys (`gemini-2.5-flash` and `2.5-flash-lite` answer "no longer available to new users"), so every candidate was tested with the real pipeline:
+
+| Model | Result on the free tier |
+|---|---|
+| `gemini-3.5-flash`, `3.6-flash`, `3.7-flash` | Overloaded (503) or too slow (25 s per-call limit, 45–77 s per translation) |
+| `gemini-3.8-flash` | Out of free quota (429) after a handful of requests |
+| `gemini-flash-lite-latest` | Overloaded (503) |
+| **`gemini-3.1-flash-lite`** | **31/31 phrases correct, about 2.4 s, on every run** |
+| **`gemini-3.5-flash-lite`** | **31/31 phrases correct**, 1.6 s when quiet, 9 s under load |
+
+3.1 Flash-Lite is the main model because it was the steadiest; 3.5 Flash-Lite is the fallback, used when 3.1 is out of quota or busy. Each model has its own free quota, so the fallback adds capacity too.
+
+The same tests also changed the design. The pipeline used to make two calls per phrase (a grammar step, then a sign-description step). A single call was **as accurate** (31/31 against 30/30 answered), **2–3× faster** (2.4 s against 7.0 s) and uses **half the requests**. With about 500 free requests a day per model (third-party readings; AI Studio's Rate Limit page has the live numbers), that is roughly 1,000 translations a day instead of 250. Other providers' free tiers were compared too (OpenRouter, Groq, Cerebras, Mistral, Cloudflare Workers AI) and none offered more usable capacity for structured output.
+
+**How a model is tested.** `scripts/eval_pipeline.py` runs the production pipeline on 31 phrases and checks each answer automatically:
+- **Grammar:** wh-word last, negation last, time first, condition first.
+- **Numbers:** quantities, ages and money as number signs, years in two parts, phone digits spelled.
+- **Fingerspelling:** names, with a multi-word place as one token.
+- **Verified signs:** they are used where the library has them.
+- **Function words:** articles and "to be" are dropped.
+- **Beginner descriptions:** plain English, with no handshape codes such as "B handshape".
+
+Run it before changing the model, the fallback or the prompt (`GOOGLE_API_KEY=… uv run python scripts/eval_pipeline.py`). It needs a real key and about 31 of the day's requests, so it is not part of CI; the unit tests cover the pipeline's own logic with a fake model.
 
 Full architecture, AI pipeline internals, and development guide: [CLAUDE.md](./CLAUDE.md)
 
 Detailed docs:
-- [Caching](docs/caching.md) — Translation caching, Redis setup, Gemini context cache
+- [Caching](docs/caching.md) — Translation caching, Redis setup
 - [Admin Dashboard](docs/admin.md) — Analytics, feedback management, access
 - [Production](docs/production.md) — Bundle sizes, optimizations, PostgreSQL, deployment notes
 - [Troubleshooting](docs/troubleshooting.md) — Common issues and fixes

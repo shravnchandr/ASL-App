@@ -307,6 +307,76 @@ VITE_API_URL=                         # Empty for same-origin (production)
 5. Add corresponding function in the appropriate `src/services/api/` module and re-export it from `api/index.ts`
 6. Update TypeScript types in `src/types.ts`
 
+### AI Model Choice and Evaluation (November 2026)
+
+Why the pipeline is one call on `gemini-3.1-flash-lite` with `gemini-3.5-flash-lite` as fallback. All runs used the real pipeline on a free-tier key (`gen-lang-client-0485908887`, the ASL App Project in AI Studio).
+
+**What forced the change.** New Gemini keys can't use the old default: `gemini-2.5-flash` and `gemini-2.5-flash-lite` answer 404 "no longer available to new users" (a model's metadata still answers 200, so only a real `generate_content` call shows it).
+
+**Candidates, first pass** (two-call pipeline, two phrases each):
+
+| Model | Outcome |
+|---|---|
+| `gemini-3.5-flash` | 1/2: 45 s with a retry; the second ran out of the 55 s budget |
+| `gemini-3.6-flash` | 1/2: 54.5 s; the second timed out |
+| `gemini-3.7-flash` | 0/2: 503 overloaded, then 504 past the 25 s per-call limit |
+| `gemini-3.8-flash` | 0/2: 429 out of free quota (earlier: 503 and 504) |
+| `gemini-flash-lite-latest` | 1/2: then 503 overloaded |
+| `gemini-3.5-flash-lite` | 2/2: 2.2 s and 6.9 s |
+| `gemini-3.1-flash-lite` | 2/2: 3.3 s and 3.8 s |
+
+The full Flash models think before answering and were overloaded or rationed on the free tier. The Flash-Lite models use no thinking tokens and answered fast.
+
+**31-phrase evaluation** (`scripts/eval_pipeline.py`; "checks" are the automatic ones listed below):
+
+| Run | Answered | Every check passed | Median | Tokens in / out per phrase | Calls per phrase |
+|---|---|---|---|---|---|
+| Two calls (old pipeline), 3.1-flash-lite | 30/31 (one 503) | 30/30 | 7.0 s | 2,521 / 497 | 2 |
+| One call, first prompt, 3.1-flash-lite | 31/31 | 22/31 | 3.7 s | 2,075 / 409 | 1 |
+| One call, final prompt, 3.1-flash-lite | 31/31 | **31/31** | 2.4 s | 2,155 / 405 | 1 |
+| One call, final prompt, 3.5-flash-lite | 31/31 | **31/31** | 1.6 s | 2,155 / 442 | 1 |
+| Production code, 3.5 then 3.1 fallback | 31/31 (3 by the fallback) | **31/31** | 9.1 s (3.5 under load) | 2,263 / 457 | 1 |
+| Production code, 3.1-flash-lite alone | 31/31 | **31/31** | 2.4 s | 2,263 / 451 | 1 |
+
+- **The first single-call prompt failed only one check.** 9 of 31 beginner descriptions contained handshape codes ("Flat B handshape…"), because the prompt said to copy verified descriptions "exactly", and the model copied the technical text into `simple_description` too. The final prompt says the beginner text is always the model's own plain-English rewrite, also for verified signs. That rule now lives in both `_SYSTEM_PROMPT` and `_build_reference_context`; keep it in both.
+- **Why 3.1 is the main model:** 3.1 answered in about 2.4 s on every run. 3.5 was the fastest once (1.6 s) but 9–17 s later the same night under load. Both were correct on every phrase.
+- **Rapid requests:** 3.5-flash-lite also returned 429 after about 7 rapid requests in a ten-phrase test (a per-minute limit). With requests paced about 5 s apart, it needed no retries.
+- **An end-to-end translation through the running app** ("Where is the bathroom? My name is Ana" → `BATHROOM WHERE MY NAME fs-ANA`, BATHROOM and WHERE verified, ANA fingerspelled) took one call, 2,368 input and 701 output tokens.
+
+**Capacity.** Flash-Lite's free tier was reported at about 15 requests a minute and 500 a day per project, per model (third-party readings, September–October 2026; the live numbers are on AI Studio's Rate Limit page). That gives roughly 250 translations a day with two calls and one model, and about 1,000 with one call and two models; cache hits come on top. The app's own limit is 10 free translations per IP per day.
+
+**Alternatives considered** (third-party write-ups that disagree in places; none tested, since a key is needed):
+- **OpenRouter** `:free` models: about 50 requests a day.
+- **Groq:** large models limited by about 200,000 tokens a day, around 60 of these translations; its 8B models allow many requests but are unlikely to follow the grammar rules.
+- **Cerebras** and **Mistral:** free tiers reportedly reduced or ended.
+- **Cloudflare Workers AI:** a small daily allowance.
+
+If Gemini's free limits become the bottleneck, the next step is a capped paid Gemini budget, not another provider. Linking billing to the key's project upgrades the whole billing account to paid, and the trial credit does not cover the Gemini API.
+
+**What the evaluation checks** (per phrase, in `scripts/eval_pipeline.py`):
+- **Grammar:** wh-word last (what, where, why, how), negation last (NOT, NEVER, CAN NOT), time first (TOMORROW, YESTERDAY), condition first (IF).
+- **Numbers:** a quantity as a number sign, not spelled (3); an age (30); money (20 DOLLAR); a year in two parts (19 98); a phone number spelled digit by digit (617, 0199).
+- **Fingerspelling:** a name (SHRAVAN), a brand (GOOGLE), and a multi-word place as one token (NEW-YORK-CITY).
+- **Verified grounding:** the library's sign is used and marked verified for HUNGRY, TOMORROW, SCHOOL, HOME, THANK-YOU, HELLO, WANT, WATER, BATHROOM, GOOD, MORNING, PLEASE, MOTHER, HAPPY, NEED, HOSPITAL and SORRY.
+- **On every phrase:**
+  - no English function words (A, THE, IS, ARE, TO…);
+  - one sign per gloss;
+  - every sign fully described;
+  - no handshape codes in `simple_description`;
+  - the pronoun I as a point to the chest, never the letter.
+
+It also covers multi-sentence input and a classifier ("The cat is on the table"). Add a case when adding a grammar rule.
+
+**Unit tests** (`tests/test_pipeline.py`, 48 tests, a fake Gemini client, no network). Together with `tests/test_security.py` they cover the server-side guarantees, which hold whatever the model does:
+- **Verification:** the model can't mark a sign verified, the response schema has no provenance field, and an exact library match overwrites the technical fields. A bare letter (I) is never verified, and semantic matches are hints only.
+- **Reference block:** built from the English words, pairs (THANK-YOU) and digits. It skips single letters and tells the model never to paste the technical text into the beginner description.
+- **Consistency:** an empty answer is an error, a verified sign is never fingerspelled, and a model-flagged name is spelled from its own word.
+- **Alignment:** signs are put in gloss order, extras dropped, repeats reused; a missing sign gets one corrective call naming the glosses, then the request fails.
+- **Fingerspelling:** phone digits, multi-word names, accents folded, and unspellable scripts shown as words. MAY and fs-MAY stay apart, and #YES finds yes.
+- **Retries and budget:** 5xx, 429 and timeouts are retried; 400 isn't; nothing runs past the deadline; a blocked answer gives a clear error.
+- **Model fallback:** a 429 moves on at once; a 503 moves on after one retry; a 400 is never sent to another model; the last model keeps its full retries; each model is tried once; the defaults match the evaluated models.
+- **Prompt safety:** the phrase is in the user turn, never in the instructions. There is one call per translation; custom-key clients are closed and the server client is reused.
+
 ### Modifying AI Translation Logic
 
 The pipeline lives in `python_code/asl/pipeline.py`:
