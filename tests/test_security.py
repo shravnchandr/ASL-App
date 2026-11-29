@@ -7,12 +7,14 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import re
+
 import pytest
 from httpx import AsyncClient
 from starlette.datastructures import Headers
 
 import auth
-from app import app, resolve_spa_path
+from app import SPA_ROUTES, app, app_page_html, resolve_spa_path, spa_page_response
 from config import get_settings
 from deps import get_real_ip
 from db import engine, hash_ip
@@ -32,6 +34,53 @@ def static_root(tmp_path: Path) -> Path:
     (dist / "sign-data" / "signs" / "hello.json").write_text("{}")
     (tmp_path / "secret.env").write_text("GOOGLE_API_KEY=leak")
     return dist
+
+
+class TestAppPages:
+    """Each page's HTML names its own address; other paths are a real 404."""
+
+    INDEX = (
+        '<head><link rel="canonical" href="https://asl.test/" />'
+        '<meta property="og:url" content="https://asl.test/" />'
+        '<script type="application/ld+json">{"url": "https://asl.test/"}</script></head>'
+    )
+
+    @pytest.fixture
+    def site(self, static_root: Path) -> Path:
+        (static_root / "index.html").write_text(self.INDEX)
+        (static_root / "404.html").write_text("<h1>This page doesn't exist</h1>")
+        return static_root
+
+    @pytest.mark.parametrize("path, url", [
+        ("", "https://asl.test/"),
+        ("translate", "https://asl.test/translate"),
+        ("dictionary/", "https://asl.test/dictionary"),
+        ("signs", "https://asl.test/dictionary"),  # alias: one address
+        ("camera", "https://asl.test/camera"),
+    ])
+    def test_a_page_names_its_own_address(self, site: Path, path: str, url: str):
+        response = spa_page_response(site, path)
+        html = response.body.decode()
+        assert response.status_code == 200
+        assert f'<link rel="canonical" href="{url}" />' in html
+        assert f'<meta property="og:url" content="{url}" />' in html
+        assert '{"url": "https://asl.test/"}' in html  # the site's address stays the site's
+        assert response.headers["cache-control"] == "no-cache"
+
+    @pytest.mark.parametrize("path", ["nope", "translate/extra", "Learn", "admin/x"])
+    def test_any_other_path_is_the_404_page(self, site: Path, path: str):
+        response = spa_page_response(site, path)
+        assert response.status_code == 404
+        assert Path(response.path).name == "404.html"
+
+    def test_every_app_route_is_known(self):
+        """The server's list must match src/App.tsx, or a real page would answer 404."""
+        app_tsx = (Path(__file__).parent.parent / "src" / "App.tsx").read_text()
+        routes = set(re.findall(r'<Route path="/?([a-z-]*)"', app_tsx)) - {"*"}
+        assert routes | {""} == set(SPA_ROUTES)
+
+    def test_html_without_a_canonical_is_left_alone(self):
+        assert app_page_html("<html></html>", "/learn") == "<html></html>"
 
 
 class TestResolveSpaPath:

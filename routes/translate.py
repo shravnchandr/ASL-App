@@ -289,6 +289,7 @@ async def translate_to_asl(
                 is_fingerspelled=sign.is_fingerspelled,
                 fingerspell_letters=sign.fingerspell_letters,
                 kb_verified=sign.kb_verified,
+                face_from_sentence=sign.face_from_sentence,
             )
             for sign in final_output.signs
         ]

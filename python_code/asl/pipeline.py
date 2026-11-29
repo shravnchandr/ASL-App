@@ -456,32 +456,87 @@ def _align_signs(signs: list, input_text: str) -> tuple[list[tuple[str, object]]
     return ordered, missing
 
 
-_WH_GLOSSES = frozenset({"WHO", "WHAT", "WHERE", "WHEN", "WHY", "WHICH", "HOW", "HOW-MANY", "HOW-MUCH", "WHAT-FOR"})
+_WH_WORDS = frozenset({"who", "whom", "whose", "what", "where", "when", "why", "which", "how"})
+# Words that may come before a question's real first word ("So what…", "And where…")
+_LEAD_INS = frozenset({"and", "but", "so", "or", "then", "well", "ok", "okay", "hey", "hi", "hello", "oh", "um"})
 _WH_MARKER = "Furrowed eyebrows, held through the whole question (wh-question)"
 _YES_NO_MARKER = "Raised eyebrows and head tilted slightly forward, held through the whole question (yes/no question)"
-_NEUTRAL_RE = re.compile(r"^\s*(none|neutral[^;.,]*|no specific[^;.,]*|n/?a)[\s.;,]*$", re.IGNORECASE)
+_BROW = r"(?:eye)?brows?"
+_FURROW_RE = re.compile(
+    rf"\b(?:furrow\w*|lower\w*|knit\w*|scrunch\w*|squeez\w*|draw\w* together)\b[^;]*?\b{_BROW}\b"
+    rf"|\b{_BROW}\b[^;]*?\b(?:furrow\w*|lower\w*|down|knit\w*|together)\b",
+    re.IGNORECASE,
+)
+_RAISE_RE = re.compile(
+    rf"\b(?:rais\w*|lift\w*)\b[^;]*?\b{_BROW}\b|\b{_BROW}\b[^;]*?\b(?:rais\w*|up|lift\w*)\b",
+    re.IGNORECASE,
+)
+_MENTIONS_BROWS_RE = re.compile(rf"\b{_BROW}\b", re.IGNORECASE)
+# A cue that is negated ("never furrow…") or conditional ("raised if yes/no…") isn't stated
+# ("no" in "yes/no" is not a negation)
+_NOT_STATED_RE = re.compile(r"\b(?:(?<!yes/)no|not|never|without|don'?t|avoid|if)\b", re.IGNORECASE)
+_NEUTRAL_CLAUSE_RE = re.compile(r"^\s*(?:none|neutral\b.*|no specific\b.*|n/?a)\s*$", re.IGNORECASE)
 
 
-def _apply_question_markers(signs: list[DescriptionSchema], english_input: str, gloss: str) -> None:
+def _question_kind(english_input: str) -> Optional[str]:
+    """
+    "wh" or "yes_no" for a single question ending in "?", else None. Decided from
+    how the English question (or one of its comma-separated clauses) begins, not
+    from a wh-word anywhere in the gloss: "Have you decided where to go?" is a
+    yes/no question, "Hello, how are you?" and "If it rains, what will you do?"
+    are wh-questions. Several sentences are left to the model: the glosses can't
+    be split back into sentences reliably.
+    """
+    text = english_input.strip()
+    if not text.endswith("?") or len(re.findall(r"[.!?]+(?=\s|$)", text)) != 1:
+        return None
+    for clause in re.split(r"[,;:]", text):
+        words = re.findall(r"[a-z]+(?:'[a-z]+)?", clause.lower().replace("\u2019", "'"))
+        while words and words[0] in _LEAD_INS:
+            words.pop(0)
+        if words and words[0].split("'")[0] in _WH_WORDS:
+            return "wh"
+    return "yes_no"
+
+
+def _clauses(text: str) -> list[str]:
+    return [c.strip().rstrip(".").strip() for c in re.split(r";|(?<=[.!])\s+", text) if c.strip(" .")]
+
+
+def _states(cue: re.Pattern, text: str) -> bool:
+    """A clause positively states the cue (not negated, not conditional)."""
+    return any(cue.search(c) and not _NOT_STATED_RE.search(c) for c in _clauses(text))
+
+
+def _apply_question_markers(signs: list[DescriptionSchema], english_input: str) -> None:
     """
     In ASL a question's facial grammar spans the whole question: furrowed brows
     for a wh-question, raised brows for a yes/no question. Signs are described one
     at a time, so the model (and a verified sign's own entry) often leaves the
     other signs "neutral" ("What is your name?" gave YOUR and NAME a neutral face).
-    For a single question ending in "?", every sign gets the marker unless its
-    description already has it. Several sentences are left to the model: the
-    glosses can't be split back into sentences reliably.
+
+    A sign that already states the right brows (and not the opposite) is kept.
+    Otherwise its expression becomes the marker plus its own clauses that don't
+    mention the brows: "Neutral expression", a contradicting cue ("Furrowed brow"
+    in a yes/no question) and a conditional one ("raised if asking…") are dropped,
+    anything else (mouth, head, mood) is kept. face_from_sentence records it, so
+    a verified sign's card doesn't credit the reference with the new expression.
     """
-    text = english_input.strip()
-    if not text.endswith("?") or len(re.findall(r"[.!?]+(?=\s|$)", text)) != 1:
+    kind = _question_kind(english_input)
+    if kind is None:
         return
-    wh = any(_gloss_key(g) in {_gloss_key(w) for w in _WH_GLOSSES} for g in gloss.split())
-    marker, keyword = (_WH_MARKER, "furrow") if wh else (_YES_NO_MARKER, "raise")
+    marker, cue, opposite = (
+        (_WH_MARKER, _FURROW_RE, _RAISE_RE) if kind == "wh" else (_YES_NO_MARKER, _RAISE_RE, _FURROW_RE)
+    )
     for sign in signs:
         current = (sign.non_manual_markers or "").strip()
-        if keyword in current.lower():
+        if _states(cue, current) and not _states(opposite, current):
             continue
-        sign.non_manual_markers = marker if _NEUTRAL_RE.match(current) or not current else f"{marker}; {current}"
+        kept = [
+            c for c in _clauses(current) if not _NEUTRAL_CLAUSE_RE.match(c) and not _MENTIONS_BROWS_RE.search(c)
+        ]
+        sign.non_manual_markers = "; ".join([marker, *kept])
+        sign.face_from_sentence = True
 
 
 def _postprocess_signs(
@@ -534,7 +589,7 @@ def _postprocess_signs(
         signs.append(sign)
 
     if english_input:
-        _apply_question_markers(signs, english_input, " ".join(g for g, _ in aligned))
+        _apply_question_markers(signs, english_input)
     return SentenceDescriptionSchema(signs=signs, note=generated.note)
 
 

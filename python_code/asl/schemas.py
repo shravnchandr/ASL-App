@@ -43,6 +43,10 @@ class DescriptionSchema(GeneratedSignSchema):
         default=False,
         description="Set server-side only: True when hand_shape/location/movement/non_manual_markers were copied from an exact knowledge-base match.",
     )
+    face_from_sentence: bool = Field(
+        default=False,
+        description="Set server-side only: True when non_manual_markers were rewritten for the sentence's facial grammar (a question), so they are no longer the reference's own.",
+    )
 
 
 class GeneratedSentenceSchema(BaseModel):

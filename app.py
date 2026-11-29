@@ -3,14 +3,16 @@
 import asyncio
 import mimetypes
 import os
+import re
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -128,6 +130,58 @@ def spa_cache_headers(file_path: Path, static_root: Path) -> dict:
     return NO_CACHE if len(rel.parts) == 1 and rel.name in _ALWAYS_REVALIDATE else {}
 
 
+# The app's pages (src/App.tsx routes) and the address each is known by. Any other
+# path gets 404.html with a 404 status: answering 200 with the app shell made every
+# mistyped link look like a real page ("soft 404") to search engines.
+SPA_ROUTES = {
+    "": "/",
+    "translate": "/translate",
+    "dictionary": "/dictionary",
+    "signs": "/dictionary",  # an alias: the same page
+    "learn": "/learn",
+    "camera": "/camera",
+    "onboarding": "/onboarding",
+    "admin": "/admin",
+}
+_CANONICAL_RE = re.compile(r'(<link rel="canonical" href=")([^"]*)(")')
+_OG_URL_RE = re.compile(r'(<meta property="og:url" content=")([^"]*)(")')
+
+
+def app_page_html(index_html: str, route: str) -> str:
+    """index.html with the canonical link and og:url pointing at this page.
+
+    index.html carries the home page's address (the live site). Every page is the
+    same file, so without this a crawler reading the HTML (not running the app) saw
+    /translate, /dictionary… all claim to be the home page; Google also advises
+    against changing a canonical from the value in the original HTML. Layout's
+    useCanonicalUrl keeps them right during in-app navigation.
+    """
+    match = _CANONICAL_RE.search(index_html)
+    if not match:
+        return index_html
+    page_url = match.group(2).rstrip("/") + route
+    html = _CANONICAL_RE.sub(lambda m: m.group(1) + page_url + m.group(3), index_html, count=1)
+    return _OG_URL_RE.sub(lambda m: m.group(1) + page_url + m.group(3), html, count=1)
+
+
+@lru_cache(maxsize=32)
+def _app_page(index_path: str, mtime_ns: int, route: str) -> str:
+    return app_page_html(Path(index_path).read_text(encoding="utf-8"), route)
+
+
+def spa_page_response(static_root: Path, full_path: str):
+    """The page for a client-side route (its own canonical), or 404.html with a 404."""
+    route = SPA_ROUTES.get(full_path.strip("/"))
+    if route is None:
+        not_found = static_root / "404.html"
+        if not_found.is_file():
+            return FileResponse(not_found, status_code=404, headers=NO_CACHE)
+        raise HTTPException(status_code=404, detail="Not found")
+    index = static_root / "index.html"
+    html = _app_page(str(index), index.stat().st_mtime_ns, route)
+    return HTMLResponse(html, headers=NO_CACHE)
+
+
 class ImmutableStaticFiles(StaticFiles):
     """Vite's /assets files have content hashes in their names, so a URL never
     changes content: cache for a year without revalidating (the ONNX runtime
@@ -171,7 +225,7 @@ if settings.environment == "production":
 
         @app.get("/")
         async def serve_frontend():
-            return FileResponse(os.path.join(static_path, "index.html"), headers=NO_CACHE)
+            return spa_page_response(Path(static_path), "")
 
         _api_prefix = settings.api_prefix.strip("/") + "/"
         _static_root = Path(static_path)
@@ -183,7 +237,10 @@ if settings.environment == "production":
             file_path = resolve_spa_path(_static_root, full_path)
             if file_path is None:
                 raise HTTPException(status_code=404, detail="Not found")
-            return FileResponse(file_path, headers=spa_cache_headers(file_path, _static_root))
+            if file_path.is_file() and file_path != (_static_root / "index.html").resolve():
+                return FileResponse(file_path, headers=spa_cache_headers(file_path, _static_root))
+            # Not a file (or index.html asked for by name): an app page, or the 404 page
+            return spa_page_response(_static_root, "" if full_path == "index.html" else full_path)
 
 
 @app.exception_handler(Exception)

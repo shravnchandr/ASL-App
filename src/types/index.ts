@@ -8,6 +8,8 @@ export interface ASLSign {
     is_fingerspelled?: boolean;
     fingerspell_letters?: string[];
     kb_verified?: boolean;
+    /** The facial expression was set for the sentence (a question), not taken from the sign's own entry */
+    face_from_sentence?: boolean;
 }
 
 export interface TranslateResponse {

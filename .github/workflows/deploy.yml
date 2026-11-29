@@ -50,16 +50,33 @@ jobs:
         with:
           ref: ${{ env.COMMIT }}
 
+      - name: Check this is still main's newest commit
+        id: newest
+        if: github.event_name == 'workflow_run'
+        run: |
+          # Only main's newest commit deploys. Two pushes can finish their tests in
+          # either order, and deploying each run's own commit could put the older
+          # one live last. The newer commit deploys after its own tests (if they
+          # fail, nothing deploys: main stays broken until a fix is pushed)
+          HEAD=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$HEAD" != "$COMMIT" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "Skipped ${COMMIT}: main is now at ${HEAD}, which deploys after its own tests" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Sign in to Google Cloud
+        if: steps.newest.outputs.superseded != 'true'
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Set up gcloud
+        if: steps.newest.outputs.superseded != 'true'
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Build and push the image
+        if: steps.newest.outputs.superseded != 'true'
         id: image
         run: |
           gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
@@ -69,12 +86,29 @@ jobs:
           # Deploy by digest: the exact bytes that were built, even if the tag moves
           echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")" >> "$GITHUB_OUTPUT"
 
+      # Checked again: main may have moved on during the build
+      - name: Check main hasn't moved on
+        id: still_newest
+        if: github.event_name == 'workflow_run' && steps.newest.outputs.superseded != 'true'
+        run: |
+          # Only main's newest commit deploys. Two pushes can finish their tests in
+          # either order, and deploying each run's own commit could put the older
+          # one live last. The newer commit deploys after its own tests (if they
+          # fail, nothing deploys: main stays broken until a fix is pushed)
+          HEAD=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$HEAD" != "$COMMIT" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "Skipped ${COMMIT}: main is now at ${HEAD}, which deploys after its own tests" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Deploy
+        if: steps.newest.outputs.superseded != 'true' && steps.still_newest.outputs.superseded != 'true'
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: scripts/deploy-cloudrun.sh
 
       - name: Check the new revision answers
+        if: steps.newest.outputs.superseded != 'true' && steps.still_newest.outputs.superseded != 'true'
         run: |
           URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.url)')
           curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "$URL/health"

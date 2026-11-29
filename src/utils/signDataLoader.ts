@@ -35,6 +35,10 @@ export function toSignKey(word: string): string {
 
 let metadataCache: SignMetadata | null = null;
 let metadataLoad: Promise<SignMetadata> | null = null;
+let metadataLoadedAt = 0;
+// A sign missing from the list re-checks it at most this often: a tab left open
+// across a deploy would otherwise never request a newly added animation
+const METADATA_RECHECK_MS = 5 * 60 * 1000;
 
 const BASE_PATH = '/sign-data';
 
@@ -49,6 +53,7 @@ export async function loadMetadata(): Promise<SignMetadata> {
             throw new Error(`Failed to load metadata: ${response.status}`);
         }
         metadataCache = await response.json();
+        metadataLoadedAt = Date.now();
         return metadataCache!;
     })().finally(() => { metadataLoad = null; });
     return metadataLoad;
@@ -62,6 +67,9 @@ export async function loadMetadata(): Promise<SignMetadata> {
  */
 async function inLibrary(key: string): Promise<boolean | null> {
     try {
+        if (key in (await loadMetadata()).signs) return true;
+        if (Date.now() - metadataLoadedAt < METADATA_RECHECK_MS) return false;
+        metadataCache = null;  // old enough to re-check: the sign may have been added since
         return key in (await loadMetadata()).signs;
     } catch {
         return null;

@@ -78,9 +78,25 @@ def contains_seq(seq):
     return lambda g, s: seq in " ".join(toks(g)), f"contains '{seq}'"
 
 
-def question_face(word):
-    """Every sign of the question carries its facial grammar (furrow / raise)."""
-    return (lambda g, s: all(word in x["non_manual_markers"].lower() for x in s)), f"every sign has '{word}' brows"
+_CUES = {
+    "furrow": re.compile(r"\b(furrow\w*|lowered|knit\w*)\b.*\bbrows?\b|\bbrows?\b.*\b(furrow\w*|lowered|down)\b", re.I),
+    "raise": re.compile(r"\b(rais\w*|lift\w*)\b.*\bbrows?\b|\bbrows?\b.*\b(rais\w*|up)\b", re.I),
+}
+_UNSTATED = re.compile(r"\b((?<!yes/)no|not|never|without|don'?t|avoid|if)\b", re.I)  # "yes/no" isn't a negation
+
+
+def _says(cue, text):
+    """Some clause states the cue, not negated or conditional ("never furrow…" doesn't count)."""
+    return any(_CUES[cue].search(c) and not _UNSTATED.search(c) for c in re.split(r"[;.]", text.replace("eyebrow", "brow")))
+
+
+def question_face(cue):
+    """Every sign of the question states its facial grammar, and none states the opposite."""
+    other = "raise" if cue == "furrow" else "furrow"
+    return (
+        (lambda g, s: all(_says(cue, x["non_manual_markers"]) and not _says(other, x["non_manual_markers"]) for x in s)),
+        f"every sign has '{cue}' brows, none '{other}'",
+    )
 
 
 def no_neg_before_verb():
@@ -92,6 +108,7 @@ CASES = [
     ("Where do you live?", [ends("WHERE"), question_face("furrow")]),
     ("Why are you late?", [ends("WHY"), question_face("furrow")]),
     ("Are you hungry?", [has("YOU", "HUNGRY"), verified("HUNGRY"), question_face("raise")]),
+    ("Have you decided where to go?", [question_face("raise")]),  # an embedded wh-word: still yes/no
     ("I don't understand", [no_neg_before_verb()]),
     ("She never eats vegetables", [no_neg_before_verb()]),
     ("Tomorrow I will go to school", [starts("TOMORROW"), verified("TOMORROW", "SCHOOL")]),

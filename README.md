@@ -206,7 +206,7 @@ The job runs in a GitHub environment called `production` (created on the first r
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (255 frontend tests), pytest (178 backend tests) |
+| Testing | Vitest (262 frontend tests), pytest (200 backend tests) |
 
 ---
 

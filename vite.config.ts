@@ -23,6 +23,10 @@ export default defineConfig({
   plugins: [react()],
   define: {
     __PHRASE_MODEL_HASHES__: JSON.stringify(phraseModelFiles),
+    // One id per build. The frontend and the pipeline ship in one image, so a new
+    // build may translate differently: results cached in the tab by another build
+    // are not reused (src/utils/resultCache.ts)
+    __APP_BUILD__: JSON.stringify(Date.now().toString(36)),
   },
   test: {
     globals: true,

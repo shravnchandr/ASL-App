@@ -502,37 +502,83 @@ class TestSmallPipelineFixes:
 
 
 class TestQuestionMarkers:
-    """A question's facial grammar spans every sign of it, not just one."""
+    """A question's facial grammar spans every sign of it, and never contradicts itself."""
 
-    def _nmm(self, fake_gemini, english, gloss, signs):
+    def _signs(self, fake_gemini, english, gloss, signs):
         fake_gemini(_answer(gloss, signs))
         _, result, *_ = pipeline._run_translation(english, api_key="k")
-        return [s.non_manual_markers for s in result.signs]
+        return result.signs
+
+    def _nmm(self, *args):
+        return [s.non_manual_markers for s in self._signs(*args)]
+
+    @pytest.mark.parametrize("english, kind", [
+        ("What is your name?", "wh"),
+        ("What's your name?", "wh"),
+        ("Hello, how are you?", "wh"),
+        ("So where do you live?", "wh"),
+        ("If it rains, what will you do?", "wh"),
+        ("Have you decided where to go?", "yes_no"),  # an embedded wh-word
+        ("Do you know who called?", "yes_no"),
+        ("Are you hungry?", "yes_no"),
+        ("I wonder where he went.", None),
+        ("Hello! How are you?", None),  # several sentences: left to the model
+    ])
+    def test_question_kind_comes_from_how_the_question_begins(self, english, kind):
+        assert pipeline._question_kind(english) == kind
 
     def test_wh_question_gets_furrowed_brows_on_every_sign(self, fake_gemini):
-        nmm = self._nmm(
+        signs = self._signs(
             fake_gemini, "What is your name?", "YOUR NAME WHAT",
             [_sign("YOUR", non_manual_markers="Neutral facial expression."),
              _sign("NAME", non_manual_markers="Neutral facial expression."),
              _sign("WHAT", non_manual_markers="Furrowed eyebrows and a slight head tilt.")],
         )
-        assert nmm[0] == nmm[1] == pipeline._WH_MARKER  # "neutral" replaced
-        assert nmm[2] == "Furrowed eyebrows and a slight head tilt."  # already right: kept
+        assert [s.non_manual_markers for s in signs[:2]] == [pipeline._WH_MARKER] * 2  # "neutral" dropped
+        assert signs[2].non_manual_markers == "Furrowed eyebrows and a slight head tilt."  # already right: kept
+        assert [s.face_from_sentence for s in signs] == [True, True, False]
 
-    def test_yes_no_question_gets_raised_brows(self, fake_gemini):
-        nmm = self._nmm(fake_gemini, "Are you hungry?", "YOU HUNGRY", [_sign("YOU"), _sign("HUNGRY")])
-        assert all(m.startswith(pipeline._YES_NO_MARKER) for m in nmm)
-        assert nmm[0].endswith("; model nmm")  # the sign's own marker is kept after it
+    def test_embedded_wh_word_keeps_the_yes_no_face(self, fake_gemini):
+        """The review's case: furrowed brows were added to signs that said raised."""
+        nmm = self._nmm(
+            fake_gemini, "Have you decided where to go?", "YOU DECIDE WHERE GO",
+            [_sign("YOU", non_manual_markers="Raised eyebrows, head forward"),
+             _sign("DECIDE", non_manual_markers="Raised eyebrows"),
+             _sign("WHERE"),  # the library's entry: "Furrowed brow (wh-question marker)"
+             _sign("GO", non_manual_markers="Neutral")],
+        )
+        assert nmm[:2] == ["Raised eyebrows, head forward", "Raised eyebrows"]
+        assert nmm[2] == nmm[3] == pipeline._YES_NO_MARKER  # the contradicting furrow is gone
+        assert not any("furrow" in m.lower() for m in nmm)
 
-    def test_verified_signs_keep_their_entry_and_get_the_question_marker(self, fake_gemini):
-        nmm = self._nmm(fake_gemini, "Where is the bathroom?", "BATHROOM WHERE", [_sign("BATHROOM"), _sign("WHERE")])
-        assert nmm[0].startswith(pipeline._WH_MARKER)
-        assert SIGN_KNOWLEDGE_BASE["bathroom"]["non_manual_markers"] in nmm[0]
-        assert nmm[1] == SIGN_KNOWLEDGE_BASE["where"]["non_manual_markers"]  # already furrowed
+    def test_yes_no_in_a_description_is_not_a_negation(self, fake_gemini):
+        signs = self._signs(
+            fake_gemini, "Are you ready?", "YOU READY",
+            [_sign("YOU", non_manual_markers="Raised eyebrows (yes/no question)"),
+             _sign("READY", non_manual_markers=pipeline._YES_NO_MARKER)],
+        )
+        assert [s.non_manual_markers for s in signs] == ["Raised eyebrows (yes/no question)", pipeline._YES_NO_MARKER]
+        assert not any(s.face_from_sentence for s in signs)  # already right: not rewritten
+
+    def test_a_negated_or_conditional_cue_does_not_count(self, fake_gemini):
+        nmm = self._nmm(
+            fake_gemini, "Which park?", "PARK TRUCK",
+            [_sign("PARK", non_manual_markers="Never furrow your eyebrows"),
+             _sign("TRUCK", non_manual_markers="Raised eyebrows (if yes/no question); furrowed brow (if wh-question)")],
+        )
+        assert nmm == [pipeline._WH_MARKER, pipeline._WH_MARKER]
+
+    def test_verified_signs_keep_what_isnt_about_the_brows(self, fake_gemini):
+        signs = self._signs(fake_gemini, "Do you want food?", "FOOD YOU WANT", [_sign("FOOD"), _sign("YOU"), _sign("WANT")])
+        food = signs[0]
+        assert food.kb_verified and food.face_from_sentence
+        # The library's "Neutral expression; may show a slight hungry or interested look"
+        assert food.non_manual_markers == f"{pipeline._YES_NO_MARKER}; may show a slight hungry or interested look"
+        assert "neutral" not in food.non_manual_markers.lower()
 
     def test_statements_and_several_sentences_are_left_alone(self, fake_gemini):
-        statement = self._nmm(fake_gemini, "When I was young I lived here", "YOUNG WHEN I HERE LIVE",
-                              [_sign(w) for w in ["YOUNG", "WHEN", "I", "HERE", "LIVE"]])
-        assert not any(m.startswith((pipeline._WH_MARKER, pipeline._YES_NO_MARKER)) for m in statement)
-        assert self._nmm(fake_gemini, "Hello! How are you?", "HELLO YOU HOW",
-                         [_sign("HELLO"), _sign("YOU"), _sign("HOW")])[0] != pipeline._WH_MARKER
+        for english, gloss in [("When I was young I lived here", "YOUNG WHEN I HERE LIVE"),
+                               ("Hello! How are you?", "HELLO YOU HOW")]:
+            signs = self._signs(fake_gemini, english, gloss, [_sign(w) for w in gloss.split()])
+            assert not any(s.face_from_sentence for s in signs)
+            assert not any(s.non_manual_markers.startswith((pipeline._WH_MARKER, pipeline._YES_NO_MARKER)) for s in signs)

@@ -11,7 +11,7 @@ function serve(metadataOk = true) {
         requests.push(url);
         if (url.endsWith('/metadata.json')) {
             return metadataOk
-                ? { ok: true, status: 200, json: async () => METADATA }
+                ? { ok: true, status: 200, json: async () => structuredClone(METADATA) }
                 : { ok: false, status: 503, json: async () => ({}) };
         }
         const key = url.split('/').pop()!.replace('.json', '');
@@ -53,5 +53,24 @@ describe('loadSignData', () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const { loadSignData } = await import('../signDataLoader');
         expect((await loadSignData('hello'))?.sign).toBe('hello');
+    });
+});
+
+describe('a sign added after the list was loaded', () => {
+    it('is found once the list is old enough to re-check', async () => {
+        serve();
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const { loadSignData } = await import('../signDataLoader');
+        expect(await loadSignData('hello')).not.toBeNull();  // list loaded
+        // A deploy adds "cat"
+        (METADATA.signs as Record<string, object>).cat = { category: 'common' };
+        try {
+            expect(await loadSignData('cat')).toBeNull();  // just loaded: not re-checked
+            now.mockReturnValue(1_000_000 + 6 * 60 * 1000);
+            expect((await loadSignData('cat'))?.sign).toBe('cat');
+            expect(requests.filter(u => u.endsWith('/metadata.json'))).toHaveLength(2);
+        } finally {
+            delete (METADATA.signs as Record<string, object>).cat;
+        }
     });
 });
