@@ -15,7 +15,7 @@ A production-ready web app for learning American Sign Language — AI-powered si
 
 ## What it does
 
-Type any English phrase and get a complete ASL breakdown: grammar-reordered gloss, plain-English signing instructions, animated demonstrations, and links to video resources. Browse the full sign library at `/dictionary` — 100 verified signs with category filters, A–Z sidebar, and live animation previews. A built-in learning module with spaced repetition and live camera recognition round out the app. The app is not hosted at the moment: run it locally with your own Gemini API key (see Quick Start), or host it yourself (see Hosting on Cloud Run).
+Type any English phrase and get a complete ASL breakdown: grammar-reordered gloss, plain-English signing instructions, animated demonstrations, and links to video resources. Browse the full sign library at `/dictionary` — 100 verified signs with category filters, A–Z sidebar, and live animation previews. A built-in learning module with spaced repetition and live camera recognition round out the app. **Try it live: https://asl-app-673053352013.us-central1.run.app** (10 free translations a day per visitor; add your own Gemini key for more). You can also run it locally (see Quick Start) or host your own copy (see Hosting on Cloud Run).
 
 ---
 
@@ -88,7 +88,7 @@ docker build -t asl-guide . && docker run -p 8000:8000 -e GOOGLE_API_KEY=your_ke
 
 ### Hosting on Cloud Run (free tier)
 
-The planned setup is Google Cloud Run for the app and a free Neon Postgres database. Cloud Run scales to zero and has a monthly free allowance (2 million requests, 180,000 vCPU-seconds); Neon's free plan holds 0.5 GB and sleeps when idle. The app's data is small: feedback, 90 days of analytics, and the daily free-translation counter.
+The live app runs on Google Cloud Run with a free Neon Postgres database. Cloud Run scales to zero and has a monthly free allowance (2 million requests, 180,000 vCPU-seconds); Neon's free plan holds 0.5 GB and sleeps when idle. The app's data is small: feedback, 90 days of analytics, and the daily free-translation counter.
 
 A database outside the container is required: Cloud Run starts fresh containers, so with SQLite the daily translation limit would reset every time.
 
