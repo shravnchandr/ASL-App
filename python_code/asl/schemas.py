@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 
 class GeneratedSignSchema(BaseModel):
-    """Fields the Translation Agent generates. Provenance (kb_verified) is deliberately
+    """Fields the model generates for each sign. Provenance (kb_verified) is deliberately
     absent: it is computed server-side so the model cannot claim verification."""
 
     word: str = Field(description="The English word or gloss being described.")
@@ -56,6 +56,22 @@ class GeneratedSentenceSchema(BaseModel):
     )
 
 
+class TranslationSchema(BaseModel):
+    """The single translation call's answer (response schema sent to Gemini): the
+    gloss sequence and one sign per gloss. No provenance fields: verification is
+    decided server-side."""
+
+    asl_gloss_order: str = Field(
+        description="The ASL gloss sequence: capitalized glosses, space-separated, following the ASL grammar rules."
+    )
+    signs: List[GeneratedSignSchema] = Field(
+        description="Exactly one sign per gloss in asl_gloss_order, in the same order, with word set to the gloss."
+    )
+    note: str = Field(
+        description="A helpful note about the ASL grammar changes, facial expressions, or performance tips for this phrase."
+    )
+
+
 class SentenceDescriptionSchema(BaseModel):
     signs: List[DescriptionSchema] = Field(
         description="Ordered list of signs to convey the sentence."
@@ -66,7 +82,8 @@ class SentenceDescriptionSchema(BaseModel):
 
 
 class GrammarPlanSchema(BaseModel):
-    """Schema for the Grammar Agent's planning output."""
+    """The gloss sequence a translation used (state["grammar_plan"]). Built by the
+    pipeline from the single call's answer; no longer a model response schema."""
 
     should_reorder: bool = Field(
         description="True if the English sentence should be reordered to fit the ASL TTC (Time-Topic-Comment) structure, False otherwise."

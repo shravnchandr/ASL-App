@@ -56,12 +56,12 @@ class Settings(BaseSettings):
         return url.set(query=query).render_as_string(hide_password=False)
 
     google_api_key: str = ""
-    model_name: str = "gemini-2.5-flash"
+    # The pipeline's model, then fallbacks tried in order when it is out of quota (429)
+    # or overloaded (503). Each Gemini model has its own free-tier quota.
+    # MODEL_FALLBACKS='["..."]' (JSON); [] for none
+    model_name: str = "gemini-3.1-flash-lite"
+    model_fallbacks: list[str] = ["gemini-3.5-flash-lite"]
     shared_api_key: str = ""
-    # Explicit Gemini context cache for the grammar prompt. Off: each container
-    # start would create a cache billed hourly for 24 h, which at low traffic costs
-    # more than the cached-token discount saves (see python_code/asl/pipeline.py)
-    enable_grammar_cache: bool = False
     shared_key_daily_limit: int = 10  # translations per day per IP
     # Pipeline runs allowed at once (each holds a worker thread for two Gemini calls)
     max_concurrent_translations: int = 4

@@ -44,23 +44,20 @@ async def lifespan(app: FastAPI):
     retention_task = asyncio.create_task(retention_loop(settings.analytics_retention_days))
     await init_redis()
     # Anonymous requests use the shared key when configured (see routes/translate.py),
-    # so build the pipeline (shared client + grammar context cache) around that key.
-    # In a thread: creating the grammar cache is a blocking Gemini call (up to the
-    # HTTP timeout) and would otherwise stall the event loop during startup
-    app.state.asl_graph = await asyncio.to_thread(
-        build_asl_graph,
+    # so the pipeline's shared client is built around that key
+    app.state.asl_graph = build_asl_graph(
         settings.shared_api_key or settings.google_api_key or None, settings.model_name,
         time_budget_s=settings.translate_timeout_seconds,
-        use_grammar_cache=settings.enable_grammar_cache,
+        fallback_models=settings.model_fallbacks,
     )
-    app_logger.info(f"ASL pipeline initialized (model={settings.model_name})")
+    app_logger.info(f"ASL pipeline initialized (models={[settings.model_name, *settings.model_fallbacks]})")
     yield
     retention_task.cancel()
     # Let pending analytics writes finish before the engine goes away
     if _pending_analytics:
         await asyncio.wait(list(_pending_analytics), timeout=5)
     await asyncio.gather(retention_task, return_exceptions=True)
-    # Deleting the grammar cache is a blocking Gemini call
+    # Closing the client can block on its HTTP connections
     await asyncio.to_thread(app.state.asl_graph.close)
     await close_redis()
     await engine.dispose()

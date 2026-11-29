@@ -1,6 +1,7 @@
 """Sign Knowledge Base: loads verified sign descriptions, provides exact + semantic lookup."""
 
 import json
+import re
 import unicodedata
 import os
 from pathlib import Path
@@ -106,7 +107,7 @@ def _exact_kb_entry(gloss: str) -> Optional[dict]:
     if gloss.lower().startswith("fs-"):
         return None
     key = gloss.lower().replace("-", "_").lstrip("#")
-    key = _DIGIT_KEYS.get(key, key)  # the Grammar Agent writes quantities as digits: 3 CAT
+    key = _DIGIT_KEYS.get(key, key)  # the model writes quantities as digits: 3 CAT
     for candidate in (key, key.replace("_", "")):
         entry = SIGN_KNOWLEDGE_BASE.get(candidate)
         if entry:
@@ -149,54 +150,60 @@ def _extract_fs_glosses(gloss_sequence: str) -> dict[str, list[str]]:
     return fs_map
 
 
-def _build_knowledge_context(gloss_sequence: str) -> str:
+# Words that never need a sign reference (function words dropped by ASL grammar)
+_REFERENCE_STOPWORDS = frozenset(
+    "a an the is am are was were be been being to of and or but in on at for with by from "
+    "it its this that these those do does did will would shall should can could may might "
+    "have has had i me my you your he him his she her we us our they them their".split()
+)
+
+
+def _reference_candidates(english_input: str) -> list[str]:
+    """Words of the English input, and adjacent pairs joined like a compound gloss
+    (thank you → THANK-YOU), in order and without repeats."""
+    words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?|\d+", english_input)
+    out: list[str] = []
+    for i, word in enumerate(words):
+        if i + 1 < len(words):
+            out.append(f"{word}-{words[i + 1]}".upper())
+        out.append(word.upper())
+    return list(dict.fromkeys(out))
+
+
+def _build_reference_context(english_input: str) -> str:
     """
-    Look up each gloss in the knowledge base and return a formatted reference block
-    for injection into the Translation Agent's system prompt.
+    Verified descriptions for library signs the English input may use, for the
+    single translation call (src: python_code/asl/pipeline.py). The glosses don't
+    exist yet when the prompt is built, so candidates come from the English words
+    and adjacent pairs (THANK-YOU); a digit finds its number sign (3 → three).
 
-    - Exact lookup first (case-insensitive, handles hyphenated compounds)
-    - Semantic fallback via _semantic_lookup (synonyms, e.g. GLAD → happy)
-    - fs-prefixed proper nouns get a dedicated FINGERSPELLING REQUIRED section
-    Returns empty string if nothing matched.
+    Single letters are skipped: a bare "I" or "A" is a word, not an alphabet
+    letter. Exact matches are what the server later marks verified (by the gloss,
+    in _postprocess_signs); semantic matches are hints only, in their own section.
+    Returns "" when nothing matched.
     """
-    # (No early return when the KB failed to load: fs- glosses still need their section)
-    glosses = gloss_sequence.split()
-    matched = []  # (gloss, entry): exact KB matches, copied verbatim
-    related = []  # (gloss, entry, matched_key, similarity): semantic hints only
-    unmatched = []
-    fs_glosses = []  # (display_word, letters)
-
-    for gloss in glosses:
-        if gloss.lower().startswith("fs-"):
-            word = gloss[3:].upper()
-            fs_glosses.append((word, _fs_characters(word)))
+    matched: list[tuple[str, dict]] = []
+    related: list[tuple[str, dict, str, float]] = []
+    seen: set[int] = set()
+    covered: set[str] = set()
+    for cand in _reference_candidates(english_input):
+        if len(cand) == 1 and cand.isalpha():
             continue
-
-        key = gloss.lower().replace("-", "_").lstrip("#")
-        if key in _ALPHABET_KEYS or key.replace("_", "") in _ALPHABET_KEYS:
-            # Bare glosses like "I" are pronouns, not alphabet letters.
-            # Letters only enter via fs- prefix (handled above).
-            unmatched.append(gloss)
+        entry = _exact_kb_entry(cand)
+        if entry and id(entry) not in seen:
+            seen.add(id(entry))
+            matched.append((cand, entry))
+            covered.update(cand.split("-"))
+    for cand in _reference_candidates(english_input):
+        if "-" in cand or cand in covered or len(cand) < 3 or cand.lower() in _REFERENCE_STOPWORDS:
             continue
-        entry = _exact_kb_entry(gloss)
-        if entry:
-            matched.append((gloss, entry))
-        else:
-            result = _semantic_lookup(gloss)
-            if result:
-                matched_key, sem_entry, score = result
-                if matched_key in _ALPHABET_KEYS:  # guard: don't resolve to alphabet letter
-                    unmatched.append(gloss)
-                else:
-                    print(
-                        f"{Fore.YELLOW}   -> Semantic match: {gloss} → {matched_key} "
-                        f"(similarity={score:.2f}){Style.RESET_ALL}"
-                    )
-                    related.append((gloss, sem_entry, matched_key, score))
-            else:
-                unmatched.append(gloss)
+        result = _semantic_lookup(cand)
+        if result and result[0] not in _ALPHABET_KEYS and id(result[1]) not in seen:
+            matched_key, entry, score = result
+            seen.add(id(entry))
+            related.append((cand, entry, matched_key, score))
 
-    lines = []
+    lines: list[str] = []
 
     def describe(entry: dict) -> None:
         lines.append(f"- Hand shape: {entry['hand_shape']}")
@@ -207,12 +214,14 @@ def _build_knowledge_context(gloss_sequence: str) -> str:
 
     if matched:
         lines.append(
-            "## VERIFIED SIGN DESCRIPTIONS (use these exactly — do not deviate)\n"
+            "## VERIFIED SIGN DESCRIPTIONS\n"
+            "If you use one of these glosses, copy its hand_shape, location, movement and "
+            "non_manual_markers exactly. They are technical references: never paste them into "
+            "simple_description, which is always your own plain-English rewrite.\n"
         )
         for gloss, entry in matched:
             lines.append(f"### {gloss}")
             describe(entry)
-
     if related:
         # Embedding similarity also pairs opposites and relatives (FATHER ~ mother,
         # NO ~ yes), so these are never presented as verified or to be copied
@@ -220,35 +229,7 @@ def _build_knowledge_context(gloss_sequence: str) -> str:
             "## POSSIBLY RELATED SIGNS (hints only — use one only if it is the same sign; "
             "otherwise describe the gloss yourself)\n"
         )
-        for gloss, entry, matched_key, score in related:
-            lines.append(f"### {gloss} (closest library sign: {matched_key}, similarity={score:.2f})")
+        for word, entry, matched_key, score in related:
+            lines.append(f"### {word} (closest library sign: {matched_key}, similarity={score:.2f})")
             describe(entry)
-
-    if fs_glosses:
-        lines.append("## FINGERSPELLING REQUIRED")
-        lines.append(
-            "The following are proper nouns. You MUST set is_fingerspelled=true "
-            "and use the exact fingerspell_letters listed. Use the clean name (no fs- prefix) as the word.\n"
-        )
-        for word, letters in fs_glosses:
-            lines.append(f"### {word}")
-            lines.append(f"- word: {word}")
-            lines.append("- is_fingerspelled: true")
-            lines.append(f"- fingerspell_letters: {letters}")
-            lines.append("- hand_shape: Varies per letter of the ASL manual alphabet")
-            lines.append("- location: In front of the chest/shoulder, dominant hand")
-            lines.append("- movement: Transition smoothly between each letter shape")
-            lines.append(
-                "- non_manual_markers: Neutral expression; slight nod after completing the name"
-            )
-            lines.append("")
-
-    if unmatched:
-        lines.append(
-            f"## Signs to generate (not in knowledge base): {', '.join(unmatched)}"
-        )
-        lines.append(
-            "For these, generate accurate descriptions based on your ASL knowledge.\n"
-        )
-
     return "\n".join(lines) if lines else ""

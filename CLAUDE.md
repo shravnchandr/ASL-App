@@ -82,9 +82,8 @@ The app is **not currently deployed** (taken offline in November 2026). The plan
 1. **User Input** → Frontend (React) → `src/services/api/` → axios request
 2. **Backend API** → FastAPI (`app.py`) → Rate limiting check → Route handler in `routes/`
 3. **AI Processing** → direct google-genai pipeline (`python_code/asl/pipeline.py`)
-4. **Grammar Agent** → Analyzes English input, determines if reordering needed (ASL uses Time-Topic-Comment structure)
-5. **Translation Agent** → Generates a plain-English `simple_description` shown upfront, plus detailed ASL sign fields (hand shape, location, movement, facial expressions) shown in "More details"
-6. **Response** → FastAPI → Frontend → Display in SignCard components
+4. **One Gemini call** → applies the ASL grammar rules (Time-Topic-Comment order, negation and wh-words last, …) to produce the gloss sequence, and describes every sign: a plain-English `simple_description` shown upfront, plus detailed fields (hand shape, location, movement, facial expressions) shown in "More details". Server-side steps then align, verify and fingerspell
+5. **Response** → FastAPI → Frontend → Display in SignCard components
 
 ### Backend Architecture (Python/FastAPI)
 
@@ -128,39 +127,38 @@ The app is **not currently deployed** (taken offline in November 2026). The plan
 - To use PostgreSQL: set `DATABASE_URL` to the host's URL. `Settings.fix_postgres_url` turns `postgres://`/`postgresql://` into `postgresql+asyncpg://` and, because SQLAlchemy passes query parameters to `asyncpg.connect()` as keywords, rewrites `sslmode` to asyncpg's `ssl` and drops `channel_binding` (Neon's strings have both; unconverted, startup fails). Covered by `tests/test_config.py`. With Neon use the direct host, not `-pooler`
 
 **AI Workflow:** `python_code/asl/` package
-- `asl/schemas.py` — Pydantic models (`DescriptionSchema`, `SentenceDescriptionSchema`, `GrammarPlanSchema`) and `ASLState` TypedDict
-- `asl/knowledge_base.py` — KB loading, exact lookup, optional semantic lookup (`_build_knowledge_context`, `_extract_fs_glosses`, `_get_kb_matched_words`)
-- `asl/pipeline.py` — **active implementation**: `ASLPipeline` class with `.invoke()`, `build_asl_graph()` factory. Uses `google-genai` SDK directly (no LangChain/LangGraph) for ~120MB RAM savings on small (512MB) hosts. Two-agent logic: Grammar Agent → Translation Agent. Key internals:
-  - **Context cache (off by default, `ENABLE_GRAMMAR_CACHE=true` to opt in)**: an explicit cache is billed for every hour it exists, each container start would create a new 24 h one, and the prompt is only ~1.4k tokens (Gemini 2.5 already discounts repeated prefixes implicitly), so at low traffic with scale-to-zero it costs more than it saves; free-tier keys may not be able to create one at all. When on: `_try_create_grammar_cache()` uploads `_GRAMMAR_SYSTEM_PROMPT` to Gemini at startup with 24h TTL, and `close()` (on shutdown, in a worker thread) deletes it; `_can_use_grammar_cache(api_key)` bypasses it for custom API key requests; stale cache triggers recreation automatically. Only errors that mention the cache count as stale (`_is_stale_cache_error`; a bare `INVALID_ARGUMENT` doesn't). A failed creation is retried after `_GRAMMAR_CACHE_RETRY_S` (10 min) by the next server-key request, instead of never. **Changing `_GRAMMAR_SYSTEM_PROMPT` invalidates the cache** — it recreates on the next request automatically.
-  - **Retry logic**: `_gemini_with_retry(fn, *args, _deadline=None, **kwargs)` wraps every `generate_content` call; up to 3 attempts for transient errors (`_is_transient`: any `genai.errors.ServerError` (5xx), a 429 `ClientError`, any `httpx.TransportError` such as a timeout, or the old message phrases as a fallback), with jittered exponential backoff (~1–2 s, ~2–4 s). Other errors are re-raised immediately. `_deadline` is the request's budget: `ASLPipeline(time_budget_s=TRANSLATE_TIMEOUT_SECONDS)` sets it per `invoke`, and no call starts or retry waits past it, so a request the route has abandoned (its thread can't be cancelled) stops instead of holding a worker slot.
-  - **Empty answers**: `_response_json()` turns a blocked or empty response (`response.text` is None) into a `ValueError` naming the finish reason; JSON fences are stripped case-insensitively.
-  - **Token tracking**: `_usage_counts()` extracts prompt/cached/thinking/output counts from every response; `_PipelineStats` dataclass accumulates lifetime totals under `_stats_lock` (several worker threads add at once); `get_stats()` returns a consistent snapshot of cache hit rate and token breakdown; `_log_usage()` prints per-agent counts to stdout
-  - **`_run_grammar_agent`** is an instance method (not module-level) so it can access the cache handle on `self`
+- `asl/schemas.py` — Pydantic models: `TranslationSchema` (the response schema: `asl_gloss_order`, `signs`, `note`; no provenance field), `GeneratedSignSchema`, `DescriptionSchema` (adds server-set `kb_verified`), `SentenceDescriptionSchema`, `GrammarPlanSchema` (the gloss order in the result state) and `ASLState`
+- `asl/knowledge_base.py` — KB loading, exact lookup, optional semantic lookup, `_build_reference_context`, `_extract_fs_glosses`
+- `asl/pipeline.py` — `ASLPipeline` with `.invoke()`, `build_asl_graph()` factory. Uses `google-genai` directly (no LangChain/LangGraph) for ~120MB RAM savings on small (512MB) hosts. **One Gemini call per translation** (until November 2026 it was two: a Grammar Agent, then a Translation Agent). `scripts/eval_pipeline.py` measured the single call as accurate as two (31/31 phrases, every check) at half the requests and two to three times faster, which doubles how many translations the free tier serves. Key internals:
+  - **`_SYSTEM_PROMPT`**: the 11 grammar rules, gloss conventions and examples, then "YOUR ANSWER": one sign per gloss with word = the gloss, bare glosses are words (the pronoun I points at the chest; letters only with `fs-`), `fs-` glosses fingerspelled, and `simple_description` **always the model's own plain-English rewrite with no handshape letter codes, also for verified signs** (in testing, a prompt that said "copy the verified description exactly" got technical text such as "Flat B handshape" pasted into 9 of 31 beginner descriptions). `_build_reference_context(english)` appends verified descriptions for library signs the input may use. The phrase itself goes in the **user turn** (`English: '…'`), never into the instructions
+  - **`_run_translation(english, …)`**: the call (`response_schema=TranslationSchema`, temperature 0), then `_align_signs` and `_postprocess_signs` (below). A gloss with no sign triggers **one** corrective call naming the glosses; if one is still missing, the request fails (refunded, never cached). Returns the gloss, the signs, usage, the model that answered, and whether a corrective call was needed
+  - **Models and fallback**: `ASLPipeline(model_name, fallback_models=…)` from `Settings.model_name` / `Settings.model_fallbacks` (`MODEL_NAME`, `MODEL_FALLBACKS` as JSON): **`gemini-3.1-flash-lite`, then `gemini-3.5-flash-lite`**. Each Gemini model has its **own free-tier quota** (reported about 15 requests a minute and 500 a day for Flash-Lite; AI Studio's Rate Limit page has the live numbers), so a fallback adds capacity. `_generate_with_fallback`: a 429 (quota) skips to the next model at once; a 5xx or timeout gets one retry, then the next model; the last model keeps the full retry policy. Other errors (400) are never sent to another model. Why these models (November 2026): new keys can no longer use `gemini-2.5-flash`; the full Flash models (3.5–3.8) were overloaded, timing out or out of free quota; both Flash-Lite models passed every check, and 3.1 answered in about 2.4 s on every run while 3.5 ranged from 1.6 s to 9 s under load. Re-run `scripts/eval_pipeline.py` before changing them
+  - **Retry logic**: `_gemini_with_retry(fn, *args, _deadline=None, _attempts=3, _retry_quota=True, **kwargs)`: transient errors (`_is_transient`: any `genai.errors.ServerError` (5xx), a 429 `ClientError`, any `httpx.TransportError` such as a timeout, or the old message phrases as a fallback) are retried with jittered exponential backoff (~1–2 s, ~2–4 s); `_retry_quota=False` raises a 429 at once (`_is_quota_exhausted`). Other errors are re-raised immediately. `_deadline` is the request's budget: `ASLPipeline(time_budget_s=TRANSLATE_TIMEOUT_SECONDS)` sets it per `invoke`, and no call starts or retry waits past it, also across fallback models, so a request the route has abandoned (its thread can't be cancelled) stops instead of holding a worker slot
+  - **Empty answers**: `_response_json()` turns a blocked or empty response (`response.text` is None) into a `ValueError` naming the finish reason; JSON fences are stripped case-insensitively
+  - **Token tracking**: `_usage_counts()` extracts prompt/cached/thinking/output counts; a corrective call's tokens are added (`_merge_usage`). `_PipelineStats` accumulates lifetime totals, fallback answers and corrective calls under `_stats_lock`; `get_stats()` returns a consistent snapshot. A translation uses about 2,250 input and 450 output tokens, no thinking tokens
+  - **No explicit context cache** (removed November 2026, was off by default): it is billed hourly, each container start made a new one, and it doesn't combine with per-request instructions
   - **Thread-safe key passing**: `invoke(state, api_key=None)` accepts the key directly; `_make_client(api_key)` uses it per-call. No `os.environ` mutation — concurrent requests with different keys cannot interfere
 - `asl/cli.py` — interactive CLI for local testing (`python -m python_code.asl.cli`)
-- Two-agent pipeline (in `pipeline.py`):
-  1. **Grammar Agent**: Applies 11 ASL grammar rules — TTC structure, function-word omission, negation placement, topicalization, wh-question formation, yes/no questions, conditionals, verb directionality, aspect, classifiers, and **numbers** (years split as 2-digit chunks e.g. `2030 → 20 30`; phone/zip/serial numbers fingerspelled digit-by-digit; quantities and ages use number signs; money uses number + DOLLAR/CENT; never `fs-` on years or plain quantities)
-  2. **Translation Agent**: Generates a plain-English `simple_description` (shown upfront on the sign card) plus detailed sign descriptions using structured output (`response_mime_type="application/json"`, `response_schema=SentenceDescriptionSchema`), grounded by the verified sign knowledge base. Also identifies proper nouns and sets `is_fingerspelled=true` + `fingerspell_letters` on those signs
-- Uses Google Gemini 2.5 Flash model via `google-genai` SDK
-- `ASLPipeline` instance built at startup (in a worker thread: creating the context cache, when enabled, is a blocking Gemini call) and stored in `app.state.asl_graph`; with `ENABLE_GRAMMAR_CACHE` on, `__init__` also creates the Gemini context cache for `_GRAMMAR_SYSTEM_PROMPT`. Shutdown waits up to 5 s for pending analytics writes before disposing the engine
-- Invoked via `_run_pipeline()` in `routes/translate.py`: `asyncio.to_thread(asl_graph.invoke, ...)` behind a semaphore (`MAX_CONCURRENT_TRANSLATIONS`, 4) with a total budget (`TRANSLATE_TIMEOUT_SECONDS`, 55 → 503). Identical concurrent server-key requests share one run (custom-key requests never do). At most `MAX_QUEUED_TRANSLATIONS` (16) distinct jobs may wait for a slot (else immediate 503); a job whose callers have all timed out is cancelled before it starts, so abandoned (refunded) requests never reach Gemini
-- The pipeline reuses one `genai.Client` for the server key (closed on shutdown); custom-key clients are created per request and closed. Each HTTP call has a 25s timeout. The model comes from `Settings.model_name` (`MODEL_NAME` env)
-- Expired grammar cache: `_refresh_grammar_cache()` recreates it once under a lock and the retry uses the **new** cache name
-- **Modifying prompts**: edit `_GRAMMAR_SYSTEM_PROMPT` and `_run_instructor_agent()` in `asl/pipeline.py`. **Note**: changing `_GRAMMAR_SYSTEM_PROMPT` requires restarting the app to recreate the context cache with the new content
+- `scripts/eval_pipeline.py` — runs the production pipeline on 31 phrases against real models and checks every grammar rule, numbers, fingerspelling, verified grounding and description quality automatically (`GOOGLE_API_KEY=… uv run python scripts/eval_pipeline.py [model …]`). Uses ~31 requests of a model's daily quota, so not in CI. Run it before changing the model, the fallbacks or the prompt
+- The grammar rules in `_SYSTEM_PROMPT`: TTC structure, function-word omission, negation placement, topicalization, wh-question formation, yes/no questions, conditionals, verb directionality, aspect, classifiers, and **numbers** (years split as 2-digit chunks e.g. `2030 → 20 30`; phone/zip/serial numbers fingerspelled digit-by-digit; quantities and ages use number signs; money uses number + DOLLAR/CENT; never `fs-` on years or plain quantities). The model also identifies proper nouns (`fs-` glosses)
+- `ASLPipeline` is built at startup (cheap: no network call) and stored in `app.state.asl_graph`. Shutdown waits up to 5 s for pending analytics writes before disposing the engine
+- Invoked via `_run_pipeline()` in `routes/translate.py`: `asyncio.to_thread(asl_graph.invoke, ...)` behind a semaphore (`MAX_CONCURRENT_TRANSLATIONS`, 4) with a total budget (`TRANSLATE_TIMEOUT_SECONDS`, 55 → 503). Identical concurrent server-key requests share one run (custom-key requests never do). At most `MAX_QUEUED_TRANSLATIONS` (16) distinct jobs may wait for a slot (else immediate 503); a job whose callers have all timed out is cancelled before it starts, so abandoned (refunded) requests never reach Gemini. When every model is out of quota the error contains "429" and the route answers 503 "busy" (refunded)
+- The pipeline reuses one `genai.Client` for the server key (closed on shutdown); custom-key clients are created per request and closed. Each HTTP call has a 25s timeout
+- **Modifying the prompt**: edit `_SYSTEM_PROMPT` (rules and answer format) in `asl/pipeline.py`, and `_build_reference_context` in `asl/knowledge_base.py` (the verified block). Then run `scripts/eval_pipeline.py`; changing pipeline files also changes `pipeline_revision()`, so cached answers from the old prompt are not served
 
 **Sign Knowledge Base:** `python_code/sign_knowledge_base.json`
 - Verified hand shape, location, movement, and non-manual marker descriptions for all 100 signs (A-Z, 0-9, 12 months, 52 common signs)
 - Sourced from Lifeprint/ASLU (Bill Vicars) and Gallaudet conventions
 - Loaded once at module startup into `SIGN_KNOWLEDGE_BASE` dict
-- `_build_knowledge_context()` extracts glosses from the Grammar Agent's output, looks up matches, and injects verified descriptions directly into the Translation Agent's system prompt
+- `_build_reference_context(english)` finds library signs the input may use, before any gloss exists: each English word, adjacent pairs joined like a compound (`thank you → THANK-YOU`) and digits (`3 → three`), and appends their verified descriptions to the system prompt (copy the technical fields; the beginner text stays the model's own)
   - **Exact lookup first**: case-insensitive, handles hyphenated compounds (`THANK-YOU → thank_you`) and digit glosses (`3 → three`, 1–10)
-  - **Alphabet guard**: Single-letter KB keys (a-z) are collected into `_ALPHABET_KEYS` frozenset and **only match `fs-` prefixed glosses** (fingerspelling). Bare single-letter glosses like "I" (pronoun) or "A" (article) are routed to the "Signs to generate" section so the LLM describes the word sign, not the alphabet handshape. This prevents homograph collisions across all 26 letters.
-  - **Translation Agent context-awareness**: The system prompt includes a `CRITICAL: CONTEXT-AWARE SIGN DESCRIPTIONS` section instructing the LLM that bare glosses are words/concepts, not alphabet letters. Includes explicit examples (e.g. "I" = pointing at chest, not pinky-up handshape).
+  - **Alphabet guard**: Single-letter KB keys (a-z) are collected into `_ALPHABET_KEYS` and **only match `fs-` prefixed glosses** (fingerspelling). A bare "I" (pronoun) or "A" (article) is never looked up (single letters are skipped in `_build_reference_context` and refused by `_exact_kb_entry`), so the model describes the word sign, not the alphabet handshape
+  - **Context-awareness**: the prompt states that bare glosses are words, not letters, with the pronoun I as the example (index finger to the chest, not the pinky-up I handshape)
   - **Semantic fallback** (opt-in): if exact match fails, `_semantic_lookup()` uses cosine similarity against embeddings of the KB's word keys (single letters are left out of the index, since a match to one is always discarded) via `all-MiniLM-L6-v2` to suggest synonyms (e.g. `MOM → mother` 0.90, `AUTOMOBILE → car` 0.86; `GLAD → happy` scores 0.57, just under the threshold). Threshold: 0.60. Similarity also pairs opposites and relatives (FATHER ~ mother, NO ~ yes), so semantic matches go in a separate **"POSSIBLY RELATED SIGNS (hints only)"** prompt section, never under "VERIFIED SIGN DESCRIPTIONS"; the threshold has not been re-measured.
   - **Disabled by default** — loading `sentence-transformers` + `numpy` uses ~200MB of RAM, which exceeds a 512MB host. Enable with `ENABLE_SEMANTIC_LOOKUP=true` on plans with >700MB available. Both packages live in the `semantic` extra in `pyproject.toml` (not in the default image): add them with `uv sync --extra semantic` locally, or export with `--extra semantic` for a deploy that enables it.
   - When enabled, `numpy` is imported lazily (inside the `if ENABLE_SEMANTIC_LOOKUP` block), not at module level. Embeddings are computed once at startup from `SIGN_KNOWLEDGE_BASE` keys and held in a numpy array (`_KB_EMBEDDINGS`) — no vector database needed
-- Signs not in the knowledge base are explicitly flagged for LLM generation; matched signs (exact or semantic) instruct the LLM to copy descriptions faithfully
-- **`kb_verified` is server-computed only.** Gemini receives `GeneratedSentenceSchema` (no provenance field). `_postprocess_signs()` sets `kb_verified=True` only for **exact** KB matches and overwrites `hand_shape`/`location`/`movement`/`non_manual_markers` with the KB entry; `simple_description` stays model-written. Semantic matches are prompt hints only and are never marked verified. The same step rejects an empty sign list and makes spelling fields consistent: a verified sign is never fingerspelled, and a model-flagged proper noun is spelled from its own word. Before it, `_align_signs()` puts the signs in gloss order (one per gloss; extras dropped, a repeated gloss reuses its sign) and returns **(gloss, sign) pairs**: `_postprocess_signs` decides fingerspelling and KB verification from each sign's own gloss, never from the word the model wrote (so `MAY fs-MAY` keeps the verified month, and `#YES` finds `yes` when the model wrote `YES`). `_fs_characters` folds accents (`JOSÉ → J O S E`); an `fs-` gloss with nothing spellable (another script) is shown as a word, not as empty letters; a gloss with no sign triggers **one** corrective model call, and if it is still missing the request fails (refunded, never cached)
+- Signs not in the knowledge base are described by the model
+- **`kb_verified` is server-computed only.** Gemini receives `TranslationSchema` (no provenance field). `_postprocess_signs()` sets `kb_verified=True` only for **exact** KB matches and overwrites `hand_shape`/`location`/`movement`/`non_manual_markers` with the KB entry; `simple_description` stays model-written. Semantic matches are prompt hints only and are never marked verified. The same step rejects an empty sign list and makes spelling fields consistent: a verified sign is never fingerspelled, and a model-flagged proper noun is spelled from its own word. Before it, `_align_signs()` puts the signs in gloss order (one per gloss; extras dropped, a repeated gloss reuses its sign) and returns **(gloss, sign) pairs**: `_postprocess_signs` decides fingerspelling and KB verification from each sign's own gloss, never from the word the model wrote (so `MAY fs-MAY` keeps the verified month, and `#YES` finds `yes` when the model wrote `YES`). `_fs_characters` folds accents (`JOSÉ → J O S E`); an `fs-` gloss with nothing spellable (another script) is shown as a word, not as empty letters; a gloss with no sign triggers **one** corrective model call, and if it is still missing the request fails (refunded, never cached)
 
 **Logging:** `logger.py` — loguru. `diagnose` (local variable values in tracebacks) must stay off for **every** sink in production, whatever `LOG_FORMAT` is; `tests/test_logging.py` checks this with a synthetic secret. Logs go to stdout only unless `LOG_TO_FILE=true` (daily files under `logs/`): Cloud Run collects stdout and its filesystem is in memory
 
@@ -185,7 +183,6 @@ The app is **not currently deployed** (taken offline in November 2026). The plan
 - Passed directly to `ASLPipeline.invoke(state, api_key=...)` — no `os.environ` mutation
 - `_make_client(api_key)` uses the provided key; `ASLPipeline(default_api_key)` holds the server key (passed from `settings.google_api_key` in `app.py`, env var fallback for the CLI)
 - **Read secrets from `get_settings()`, not `os.environ`** — pydantic-settings loads `.env` into `Settings` but does not export it to `os.environ`
-- `_can_use_grammar_cache(api_key)` compares the provided key against `self._init_api_key` directly, so context cache is correctly bypassed for custom keys without reading env
 
 ### Frontend Architecture (React/TypeScript)
 
@@ -264,8 +261,8 @@ IP_HASH_SALT=random_secret            # Salt for IP hashing (any long random str
 TRUSTED_PROXY_HOPS=1                  # Proxies appending to X-Forwarded-For (0 = ignore header)
 TRUSTED_PROXY_NETWORKS='["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8","::1/128","fc00::/7"]'  # peers allowed to set X-Forwarded-For (default shown)
 SHARED_KEY_DAILY_LIMIT=10             # Free translations per IP per UTC day without a user key
-MODEL_NAME=gemini-2.5-flash           # Gemini model used by the pipeline
-ENABLE_GRAMMAR_CACHE=false            # explicit Gemini context cache for the grammar prompt (billed hourly; off)
+MODEL_NAME=gemini-3.1-flash-lite      # the pipeline's model (new Gemini keys can't use gemini-2.5-flash)
+MODEL_FALLBACKS='["gemini-3.5-flash-lite"]'  # tried in order when the model is out of quota or busy; [] for none
 MAX_CONCURRENT_TRANSLATIONS=4
 TRANSLATE_TIMEOUT_SECONDS=55
 ANALYTICS_RETENTION_DAYS=90
@@ -313,13 +310,10 @@ VITE_API_URL=                         # Empty for same-origin (production)
 ### Modifying AI Translation Logic
 
 The pipeline lives in `python_code/asl/pipeline.py`:
-- Two-agent system: Grammar Agent → Translation Agent
-- Uses Pydantic structured output via `google-genai` SDK (`response_mime_type="application/json"`, `response_schema=Schema`)
-- State flows as a plain `dict` with keys: `english_input`, `grammar_plan`, `translated_input`, `final_output`
-- Modify Grammar Agent prompt in `asl/pipeline.py` → `_GRAMMAR_SYSTEM_PROMPT` constant
-- Modify Translation Agent prompt in `asl/pipeline.py` → `_run_instructor_agent()` → `system_prompt` f-string
-- KB lookup and context injection logic is in `asl/knowledge_base.py`
-- Always test with various phrase types (questions, statements, temporal phrases, negations, conditionals)
+- One structured-output call (`response_mime_type="application/json"`, `response_schema=TranslationSchema`), then server-side alignment, verification and fingerspelling
+- The result is a plain `dict`: `english_input`, `grammar_plan` (`GrammarPlanSchema`, the gloss order), `translated_input` (the gloss), `final_output`, `model` (the one that answered); or `english_input` + `error`
+- Edit the prompt in `asl/pipeline.py` → `_SYSTEM_PROMPT`; the verified block is `_build_reference_context()` in `asl/knowledge_base.py`
+- Then run `scripts/eval_pipeline.py` (questions, negation, time, conditionals, numbers, names, verified signs); add a case for any new rule
 
 **`DescriptionSchema` fields:**
 - `word`, `hand_shape`, `location`, `movement`, `non_manual_markers` — standard sign fields
@@ -328,8 +322,8 @@ The pipeline lives in `python_code/asl/pipeline.py`:
 - `fingerspell_letters: List[str]` — ordered uppercase letters, e.g. `['S','H','R','A','V','A','N']` for SHRAVAN
 
 **How fingerspelling is detected (three layers):**
-1. **Grammar Agent** — GLOSS CONVENTIONS require `fs-` prefix for all proper nouns (e.g. `fs-SHRAVAN`, `fs-BOSTON`). Multi-word proper nouns are hyphenated into a single token: `fs-NEW-YORK-CITY` (not `fs-NEW YORK CITY`). Examples are included in the prompt.
-2. **`_build_knowledge_context`** — `fs-` prefixed glosses get a dedicated `FINGERSPELLING REQUIRED` section injected into the Translation Agent's context, with pre-computed letters and field values. The LLM copies these rather than reasoning about them.
+1. **Gloss conventions in the prompt** require the `fs-` prefix for all proper nouns (e.g. `fs-SHRAVAN`, `fs-BOSTON`). Multi-word proper nouns are hyphenated into a single token: `fs-NEW-YORK-CITY` (not `fs-NEW YORK CITY`). Examples are included in the prompt.
+2. **The answer format** asks the model to set `is_fingerspelled` and `fingerspell_letters` for every `fs-` gloss in the same answer.
 3. **Post-processing in `_postprocess_signs`** — after the LLM responds, `_extract_fs_glosses()` scans the gloss sequence and force-sets `is_fingerspelled=True` and `fingerspell_letters` on matching signs in Python. Letters **and digits** are kept (`fs-6-1-7 → ['6','1','7']`, displayed as `617`); hyphens in multi-word tokens (e.g. `NEW-YORK-CITY`) are dropped. Matching normalises hyphens/spaces/underscores so `sign.word="New York City"` correctly matches fs_map key `"NEW-YORK-CITY"`. This is deterministic and immune to LLM omission.
 
 **Fingerspelling frontend rendering** (`src/components/SignCard.tsx`):
@@ -343,7 +337,7 @@ The pipeline lives in `python_code/asl/pipeline.py`:
 `python_code/sign_knowledge_base.json` contains verified descriptions for all 100 signs:
 - Each entry has `hand_shape`, `location`, `movement`, and `non_manual_markers` fields matching `DescriptionSchema`
 - Keys are lowercase with underscores (e.g., `thank_you`, `one`, `january`)
-- When adding new signs, add an entry here in addition to extracting MediaPipe landmarks — this ensures the Translation Agent uses accurate descriptions for known signs
+- When adding new signs, add an entry here in addition to extracting MediaPipe landmarks — this ensures the model is given accurate descriptions for known signs
 - The `_source` and `_schema` keys at the top are metadata and are filtered out at load time
 
 ### Static File Serving Issues
@@ -427,8 +421,9 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 
 **Backend — AI (`python_code/asl/`):**
 - `asl/schemas.py`: `DescriptionSchema`, `SentenceDescriptionSchema`, `GrammarPlanSchema`, `ASLState`
-- `asl/knowledge_base.py`: KB loading, semantic lookup, `_build_knowledge_context`
-- `asl/pipeline.py`: `_GRAMMAR_SYSTEM_PROMPT` (11 rules), `_gemini_with_retry()` (exponential backoff helper), `_run_instructor_agent()` (module-level), `ASLPipeline` (with `__init__`, `_run_grammar_agent()` method, `_try_create_grammar_cache()`, `_can_use_grammar_cache()`, `get_stats()`), `build_asl_graph()`. Edit this file to change prompts or pipeline logic. Token helpers: `_PipelineStats` dataclass, `_usage_counts()`, `_log_usage()`.
+- `asl/knowledge_base.py`: KB loading, semantic lookup, `_build_reference_context`
+- `asl/pipeline.py`: `_SYSTEM_PROMPT` (11 rules + answer format), `_run_translation()`, `_generate_with_fallback()`, `_gemini_with_retry()`, `_align_signs()`, `_postprocess_signs()`, `ASLPipeline` (`invoke`, `close`, `get_stats`), `build_asl_graph()`. Token helpers: `_PipelineStats`, `_usage_counts()`, `_merge_usage()`, `_log_usage()`
+- `scripts/eval_pipeline.py`: evaluation against real models (run before model or prompt changes)
 - `asl/cli.py`: Interactive CLI for local testing
 - `python_code/sign_knowledge_base.json`: Verified sign descriptions for all 100 signs (grounding source)
 
@@ -483,7 +478,7 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 - `src/test/setup.ts`: Test setup file
 - Frontend tests live in `__tests__/` folders next to the code (`src/utils`, `src/hooks`, `src/components`, `src/contexts`); 248 tests in 38 files as of November 2026. Notable ones: `storage.test.ts` (SM-2 and repair of damaged saved progress), `predictionBuffer.test.ts`, `handLandmarks.test.ts`, `swModelBundle.test.ts`, `swPhraseModel.test.ts` and `swNavigation.test.ts` (the service worker's source run against fake caches), `signPhrase.test.ts` and `signPhraseContract.test.ts` (phrase-model parity; these run the real ONNX models), `useSignPhraseModel.contract.test.tsx`
 - Run: `npm test` (single run) or `npm run test:watch` (watch mode)
-- Backend: `pytest` (167 tests; install with `uv sync`, or `pip install -r requirements-dev.txt`). `tests/test_security.py` covers static path confinement, client-IP extraction, admin lockout, IP hashing, and `/translate` with a fake pipeline. `tests/test_pipeline.py` runs the real pipeline against a fake Gemini client (verification provenance, KB grounding, numeric fingerspelling)
+- Backend: `pytest` (173 tests; install with `uv sync`, or `pip install -r requirements-dev.txt`). `tests/test_security.py` covers static path confinement, client-IP extraction, admin lockout, IP hashing, and `/translate` with a fake pipeline. `tests/test_pipeline.py` runs the real pipeline against a fake Gemini client (verification provenance, KB grounding, numeric fingerspelling)
 - CI type check uses `tsc -b` — `tsconfig.json` is a solution file, so plain `tsc --noEmit` checks nothing
 
 **PWA:**
@@ -509,7 +504,7 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 
 - **Frontend**: React 18.3, TypeScript 5.9, Vite 7, Vitest, custom Calm design system
 - **Backend**: FastAPI, Python 3.11+, uvicorn
-- **AI**: Google Gemini 2.5 Flash, google-genai SDK, sentence-transformers (all-MiniLM-L6-v2, opt-in)
+- **AI**: Google Gemini 3.1 Flash-Lite (3.5 Flash-Lite as fallback), google-genai SDK, sentence-transformers (all-MiniLM-L6-v2, opt-in)
 - **Browser ML**: TensorFlow.js, MediaPipe Tasks Vision (Hands; Pose + Hands + Face for phrase mode), ONNX Runtime Web (phrase model)
 - **Database**: SQLAlchemy (async), aiosqlite/PostgreSQL
 - **Caching**: Redis (optional) + in-memory LRU fallback
