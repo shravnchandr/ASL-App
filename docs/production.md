@@ -26,7 +26,7 @@ Initial load (gzipped): ~222 kB (Admin, Learn & Camera lazy loaded)
 - **Terser minification** — console removal in production builds
 - **PWA** — Service Worker with cache-first for sign data and ML models, stale-while-revalidate for app shell, network-only for API calls
 - **Rate limiting** — 100 requests/minute per IP in production (10/minute in development)
-- **Gemini context caching** — optional, off by default (`ENABLE_GRAMMAR_CACHE`; see [caching.md](caching.md))
+- **One Gemini call per translation**, with a fallback model when the first is out of quota or busy (each has its own free quota)
 - **Dual-layer translation caching** — Redis + in-memory LRU fallback
 - **Health check** — `/health` endpoint used by Docker and host health checks
 

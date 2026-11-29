@@ -1,9 +1,9 @@
 """
 ASL Translation Package
 
-Two-agent pipeline (Grammar Agent → Translation Agent) that converts English
-sentences into detailed ASL sign descriptions with grammar transformation and
-knowledge-base grounding. Uses the Google Gemini API directly via google-genai.
+One-call pipeline that converts English sentences into the ASL gloss order and
+detailed sign descriptions, grounded by the verified knowledge base, with model
+fallback. Uses the Google Gemini API directly via google-genai.
 
 Modules:
   schemas        — Pydantic models and ASL state TypedDict

@@ -21,11 +21,11 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 ## Key Features
 
-**ASL Grammar Engine** — A two-agent Gemini pipeline applies 11 documented ASL grammar rules (Time-Topic-Comment structure, topicalization, wh-question formation, negation, conditionals, verb directionality, classifiers, and number conventions). A gloss bar shows the English → ASL reordering visually on every result.
+**ASL Grammar Engine** — One Gemini call per phrase applies 11 documented ASL grammar rules (Time-Topic-Comment structure, topicalization, wh-question formation, negation, conditionals, verb directionality, classifiers, and number conventions). A gloss bar shows the English → ASL reordering visually on every result.
 
 **Verified Knowledge Base** — 100 signs (A-Z, 0–9, 12 months, 52 common signs) are backed by descriptions sourced from Lifeprint/ASLU. Each sign card shows a **Verified** or **AI generated** badge so you always know the source. Exact matches are looked up directly; synonyms can be resolved via optional semantic similarity search.
 
-**Deterministic Fingerspelling** — Proper nouns are detected through a 3-layer pipeline (Grammar Agent gloss conventions → KB context injection → Python post-processing), not LLM output. Multi-word proper nouns like "New York City" collapse into a single fingerspelled token with a letter-by-letter breakdown on the sign card.
+**Deterministic Fingerspelling** — Proper nouns are detected through a 3-layer pipeline (gloss conventions in the prompt → the model marks fingerspelled words → Python post-processing), not LLM output. Multi-word proper nouns like "New York City" collapse into a single fingerspelled token with a letter-by-letter breakdown on the sign card.
 
 **100 Animated Signs** — MediaPipe landmark-based stick figure animations for the full alphabet, numbers, months, and common vocabulary. A sticky SentenceAnimator plays all signs in sequence with word chip progress indicators; tap a sign card's preview to play that sign, and the card being played is highlighted. Every player shares one saved speed (0.5×, 0.75×, 1×) and a Mirror setting (as in a mirror, or as seen facing the signer), and the sentence player can loop. The **Sign Dictionary** (`/dictionary`) lets you browse all 100 signs by category — including derived filters for Greetings (8), Family (5), and Verified only (100) — with an A–Z sidebar and live animation previews on click; search understands same-meaning words (mom → mother, restroom → bathroom), word endings, typos and group names such as "months" or "feelings", shows related signs separately (dad → family), and a word that isn't in the library offers to translate it with AI instead.
 
@@ -193,13 +193,13 @@ The job runs in a GitHub environment called `production` (created on the first r
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (248 frontend tests), pytest (167 backend tests) |
+| Testing | Vitest (248 frontend tests), pytest (173 backend tests) |
 
 ---
 
 ## Architecture
 
-The backend uses a two-agent Gemini pipeline: a **Grammar Agent** reorders English input into ASL gloss applying 11 documented rules, then a **Translation Agent** generates sign descriptions grounded by a verified knowledge base. Results are cached at two layers (Redis + in-memory LRU). Gemini's explicit context cache for the Grammar Agent's prompt is optional and off by default (`ENABLE_GRAMMAR_CACHE`): it is billed per hour, which costs more than it saves on a scale-to-zero host with little traffic (see [docs/caching.md](docs/caching.md)).
+The backend makes **one Gemini call per phrase**: it reorders the English into ASL gloss order using 11 documented grammar rules and describes every sign, grounded by a verified knowledge base; the server then checks and verifies the answer. It uses Gemini 3.1 Flash-Lite and falls back to 3.5 Flash-Lite when the first is out of quota or busy (each has its own free quota). `scripts/eval_pipeline.py` checks a model or prompt change against 31 phrases. Results are cached at two layers (Redis + in-memory LRU). Gemini's explicit context cache for the Grammar Agent's prompt is optional and off by default (`ENABLE_GRAMMAR_CACHE`): it is billed per hour, which costs more than it saves on a scale-to-zero host with little traffic (see [docs/caching.md](docs/caching.md)).
 
 Full architecture, AI pipeline internals, and development guide: [CLAUDE.md](./CLAUDE.md)
 

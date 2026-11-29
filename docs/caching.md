@@ -24,18 +24,11 @@ Redis is optional — if unavailable, the app falls back to the in-memory cache 
 
 ---
 
-## Gemini Context Cache (pipeline-level)
+## Gemini Context Cache (removed)
 
-**Off by default.** Set `ENABLE_GRAMMAR_CACHE=true` to turn it on. An explicit cache is billed for every hour it exists, and each container start creates a new one, so on a scale-to-zero host with little traffic it costs more than the discount on cached input saves. Gemini 2.5 models also discount a repeated prompt prefix on their own (implicit caching), and free-tier keys may not be able to create explicit caches. Turn it on only with steady traffic on one warm container, after checking current Gemini pricing.
+The pipeline no longer uses Gemini's explicit context cache (removed in November 2026; it was off by default). It was billed for every hour it existed, each container start created a new one, and the single translation call's instructions change per request (the verified-sign block), which an explicit cache can't hold. Repeat phrases are served from the translation cache above at no cost.
 
-When on, the Grammar Agent's system prompt (~1,400 tokens) is uploaded to Gemini's server-side cache at app startup with a 24-hour TTL, and deleted on shutdown. Requests reference the cache instead of re-sending the full prompt.
-
-- Cached tokens are billed at a fraction of the normal input rate, plus an hourly storage charge while the cache exists
-- Falls back to the inline prompt gracefully if the cache expires or is unavailable
-- Bypassed automatically for custom API key requests (the cache is tied to the server key)
-- **Changing `_GRAMMAR_SYSTEM_PROMPT` in `pipeline.py` invalidates the cache** — it recreates automatically on the next request after a restart
-
-Cache hit rate and lifetime token stats are exposed via `asl_graph.get_stats()` and logged per-request to stdout.
+Lifetime request and token counts, fallback answers and corrective calls are exposed via `asl_graph.get_stats()` and logged per request to stdout.
 
 ---
 

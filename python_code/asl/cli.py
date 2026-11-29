@@ -43,7 +43,7 @@ def main():
     while True:
         print("\n--- ASL Dictionary Lookup ---")
         print(
-            "Enter a phrase to test the Grammar Planner (e.g., 'I went to the store yesterday')."
+            "Enter a phrase to translate (e.g., 'I went to the store yesterday')."
         )
         print("Type 'q' to quit.")
 
@@ -62,7 +62,7 @@ def main():
         initial_state = {"english_input": word_input}
 
         try:
-            print(f"{Fore.YELLOW}Starting LangGraph execution...{Style.RESET_ALL}")
+            print(f"{Fore.YELLOW}Translating...{Style.RESET_ALL}")
             final_state = asl_app.invoke(initial_state)
             final_output: SentenceDescriptionSchema = final_state.get("final_output")
 
