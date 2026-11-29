@@ -149,7 +149,7 @@ Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), wh
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (248 frontend tests), pytest (166 backend tests) |
+| Testing | Vitest (248 frontend tests), pytest (167 backend tests) |
 
 ---
 

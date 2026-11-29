@@ -1,6 +1,7 @@
 """FastAPI entry point — middleware, routers, static serving, and pipeline init."""
 
 import asyncio
+import mimetypes
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,6 +28,11 @@ from routes import translate_router, feedback_router, admin_router
 from python_code.asl import build_asl_graph
 
 settings = get_settings()
+
+# The slim image has no system MIME table that knows .md, so the phrase model's
+# ATTRIBUTION.md (linked from the camera page, required by its CC BY licence) was
+# served as application/octet-stream and downloaded instead of shown
+mimetypes.add_type("text/plain", ".md")
 
 
 @asynccontextmanager

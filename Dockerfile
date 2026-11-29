@@ -60,13 +60,13 @@ COPY python_code ./python_code
 # Copy built frontend from previous stage
 COPY --from=frontend-builder /app/frontend/dist ./dist
 
-# Logs, and the SQLite directory docker-compose mounts a volume on (owned by
-# appuser below, which a new volume copies)
-RUN mkdir -p logs data
-
-# Create non-root user
-RUN useradd -m -u 1000 appuser && \
-    chown -R appuser:appuser /app
+# Non-root user. The code stays root-owned and read-only to it; only logs/ and
+# the SQLite directory docker-compose mounts a volume on (a new volume copies
+# its owner) are writable. A `chown -R /app` here would copy every file into a
+# new layer, ~85 MB of duplicated frontend
+RUN useradd -m -u 1000 appuser \
+    && mkdir -p logs data \
+    && chown appuser:appuser logs data
 
 USER appuser
 
