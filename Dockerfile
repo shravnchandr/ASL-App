@@ -72,6 +72,9 @@ USER appuser
 
 # Listens on $PORT (Cloud Run sets it, usually 8080), else 8000
 ENV PORT=8000
+# SQLite in the one directory appuser can write (the code in /app is read-only to
+# it), so a bare `docker run` works. Cloud Run (Neon) and docker-compose set their own
+ENV DATABASE_URL=sqlite+aiosqlite:////app/data/asl_feedback.db
 EXPOSE 8000
 
 # Health check (using curl instead of requests library); Cloud Run ignores it
