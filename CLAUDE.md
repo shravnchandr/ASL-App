@@ -399,7 +399,7 @@ Modify CSP if adding external scripts or resources. The CSP is only applied in p
 
 - The app is currently offline; there is no production URL and no auto-deploy. Planned: Cloud Run + Neon (see "Deployment" above)
 - Production needs `RATE_LIMIT` set explicitly (the default is 10/minute in every environment); the deploy script sets 100/minute
-- Docker multi-stage build: about 3.5 min natively on Apple silicon (colima), much longer for `--platform linux/amd64` under emulation. Cloud Build builds x86-64 natively
+- Docker multi-stage build: about 3.5 min natively on Apple silicon (colima). Don't trust an x86-64 build under colima's default QEMU emulation: esbuild (Go) crashes with SIGSEGV during `npm ci` (Rosetta, `colima start --vm-type vz --vz-rosetta`, avoids it). CI's **Docker Image (x86-64)** job builds the image on a real x86-64 runner for every PR and push, starts it like Cloud Run (production, `PORT=8080`) and bare, and checks health, the no-cache app page, the CSP header, ATTRIBUTION.md as text, the non-root user and a clean SIGTERM stop
 - Set `CORS_ORIGINS` (JSON array) for the public domain; there are no hardcoded production origins in `config.py`
 - Health check endpoint: `/health` (used by Docker)
 - `index.html` has no canonical link, `og:url` or JSON-LD `url`, `og:image` is a relative path, and there is no `public/sitemap.xml`: these all need an absolute public URL, so restore them when the app has a domain again. `public/robots.txt`, `public/og-image.svg` and the Google Search Console verification file (`public/googleed041497d630e95f.html`) are still in place
