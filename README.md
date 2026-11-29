@@ -33,7 +33,7 @@ Type any English phrase and get a complete ASL breakdown: grammar-reordered glos
 
 **Live Camera Recognition** — A TensorFlow.js classifier (36 classes: A–Z + 0–9; about 91% on people it never saw, leaving out look-alike handshapes such as 2/V) runs entirely in-browser via MediaPipe Hands (Tasks Vision API v0.10.32). Hold a sign for 1 second to add it to a spelled word, with Space, Backspace, Copy and Speak — no server round-trip. 2/V, 6/W, 9/F and 0/O are the same handshape in ASL, and J and Z need motion, so a single frame can't tell those apart.
 
-**Phrase Mode (experimental)** — The camera page's Phrases switch reads continuous signing: MediaPipe pose, hand and face landmarks feed a 250-sign CTC model running in the browser with ONNX Runtime Web. Each sign is shown with the model's score and runners-up, and low scores are marked "Not sure". Two models can be compared from a Model control (the default `phrases05` and the newer `phrases07`). "Try signing" suggests six signs both models read reliably, and the full 250-sign vocabulary is searchable; timing and the evaluation tools sit in a collapsed "Diagnostics & evaluation" section. This is an early research model trained on stitched single-sign clips and is not yet validated on real signing; attempts can be saved as landmark-only JSON (never video) for evaluation.
+**Sign Mode (experimental)** — The camera page's Signs switch recognizes whole signs from a 250-sign vocabulary, one or several in a row: MediaPipe pose, hand and face landmarks feed a 250-sign CTC model running in the browser with ONNX Runtime Web. Each sign is shown with the model's score and runners-up, and low scores are marked "Not sure". Two models can be compared from a Model control (the default `phrases05` and the newer `phrases07`). "Try signing" suggests six signs both models read reliably, and the full 250-sign vocabulary is searchable; timing and the evaluation tools sit in a collapsed "Diagnostics & evaluation" section. This is an early research model trained on stitched single-sign clips and is not yet validated on real signing; attempts can be saved as landmark-only JSON (never video) for evaluation.
 
 **Production Infrastructure** — One Gemini call per translation with a fallback model, so the free tier serves about four times as many translations as before. Dual-layer caching (Redis + in-memory LRU) handles repeat translations. PWA with Service Worker: the app shell, sign data and, after one online visit to each camera mode, the recognition models work offline (translation always needs the network). Rate limiting, security headers, and privacy-preserving analytics with IP hashing.
 
@@ -144,7 +144,7 @@ It builds the Dockerfile with Cloud Build and runs at most one container (the pe
 - `https://<service-url>/health` responds.
 - The logs (`gcloud run services logs read asl-app --region us-central1`) do **not** show `Ignoring X-Forwarded-For from untrusted peer`. If they do, every visitor shares one rate limit and one daily quota: add the address it names to `TRUSTED_PROXY_NETWORKS` in the script.
 - Translate once on Wi-Fi and once on mobile data: `/api/rate-limit` should count each separately.
-- Open `/camera` in Letters and in Phrases mode with the browser console open: no Content Security Policy errors (production is the first place the CSP applies), and MediaPipe (jsdelivr, storage.googleapis.com) and the ONNX runtime (`/assets/ort-wasm-*.wasm`) load.
+- Open `/camera` in Letters and in Signs mode with the browser console open: no Content Security Policy errors (production is the first place the CSP applies), and MediaPipe (jsdelivr, storage.googleapis.com) and the ONNX runtime (`/assets/ort-wasm-*.wasm`) load.
 - After one translation and one feedback submission, `/admin` shows the feedback list and all the analytics panels (the Neon queries with date filters).
 - Leave the app alone for more than 6 minutes, so Neon suspends, then load the page and translate: no errors, only a slower first request.
 
@@ -206,7 +206,7 @@ The job runs in a GitHub environment called `production` (created on the first r
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (248 frontend tests), pytest (174 backend tests) |
+| Testing | Vitest (250 frontend tests), pytest (174 backend tests) |
 
 ---
 
@@ -269,7 +269,7 @@ MIT — see [LICENSE](LICENSE)
 
 - **Bill Vicars / Lifeprint (ASLU)** — ASL education reference used for the verified sign knowledge base
 - **Google Gemini** — AI-powered translation pipeline
-- **Phrase-model training data** — [PopSign ASL v1.0](https://signdata.cc.gatech.edu/view/datasets/popsign_v1_0/) (Starner et al., 2023, Georgia Tech and Deaf Professional Arts Network; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), Google's [ASL Signs](https://www.kaggle.com/competitions/asl-signs/data) and [WLASL](https://dxli94.github.io/WLASL/) (Li et al., 2020). The data was processed into landmarks and the model is not endorsed by the dataset creators; full credits and changes are in [ATTRIBUTION.md](public/models/sign-phrases/ATTRIBUTION.md)
+- **Sign-model training data** — [PopSign ASL v1.0](https://signdata.cc.gatech.edu/view/datasets/popsign_v1_0/) (Starner et al., 2023, Georgia Tech and Deaf Professional Arts Network; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), Google's [ASL Signs](https://www.kaggle.com/competitions/asl-signs/data) and [WLASL](https://dxli94.github.io/WLASL/) (Li et al., 2020). The data was processed into landmarks and the model is not endorsed by the dataset creators; full credits and changes are in [ATTRIBUTION.md](public/models/sign-phrases/ATTRIBUTION.md)
 - **Custom Calm design system** — warm off-white, ocean accent, inspired by Apple Translate / Linear / Notion
 - **FastAPI & React** — Core frameworks
 
