@@ -206,7 +206,7 @@ The job runs in a GitHub environment called `production` (created on the first r
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (250 frontend tests), pytest (174 backend tests) |
+| Testing | Vitest (255 frontend tests), pytest (178 backend tests) |
 
 ---
 
@@ -231,7 +231,7 @@ The app runs on Gemini's **free tier**, so the model had to be free, reliable un
 The same tests also changed the design. The pipeline used to make two calls per phrase (a grammar step, then a sign-description step). A single call was **as accurate** (31/31 against 30/30 answered), **2–3× faster** (2.4 s against 7.0 s) and uses **half the requests**. With about 500 free requests a day per model (third-party readings; AI Studio's Rate Limit page has the live numbers), that is roughly 1,000 translations a day instead of 250. Other providers' free tiers were compared too (OpenRouter, Groq, Cerebras, Mistral, Cloudflare Workers AI) and none offered more usable capacity for structured output.
 
 **How a model is tested.** `scripts/eval_pipeline.py` runs the production pipeline on 31 phrases and checks each answer automatically:
-- **Grammar:** wh-word last, negation last, time first, condition first.
+- **Grammar:** wh-word last, negation last, time first, condition first, and a question's facial expression (furrowed or raised brows) on every sign.
 - **Numbers:** quantities, ages and money as number signs, years in two parts, phone digits spelled.
 - **Fingerspelling:** names, with a multi-word place as one token.
 - **Verified signs:** they are used where the library has them.

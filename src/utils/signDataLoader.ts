@@ -34,6 +34,7 @@ export function toSignKey(word: string): string {
 }
 
 let metadataCache: SignMetadata | null = null;
+let metadataLoad: Promise<SignMetadata> | null = null;
 
 const BASE_PATH = '/sign-data';
 
@@ -41,13 +42,30 @@ export async function loadMetadata(): Promise<SignMetadata> {
     if (metadataCache) {
         return metadataCache;
     }
+    // One request for concurrent callers (a translation's cards all ask at once)
+    metadataLoad ??= (async () => {
+        const response = await fetch(`${BASE_PATH}/metadata.json`);
+        if (!response.ok) {
+            throw new Error(`Failed to load metadata: ${response.status}`);
+        }
+        metadataCache = await response.json();
+        return metadataCache!;
+    })().finally(() => { metadataLoad = null; });
+    return metadataLoad;
+}
 
-    const response = await fetch(`${BASE_PATH}/metadata.json`);
-    if (!response.ok) {
-        throw new Error(`Failed to load metadata: ${response.status}`);
+/**
+ * Whether the library has an animation for this key, from metadata.json.
+ * AI-generated words (most of a translation) have none: asking the server for
+ * them only produced 404s. Unknown when the list can't be loaded (offline before
+ * it was cached), and then the file is simply tried.
+ */
+async function inLibrary(key: string): Promise<boolean | null> {
+    try {
+        return key in (await loadMetadata()).signs;
+    } catch {
+        return null;
     }
-    metadataCache = await response.json();
-    return metadataCache!;
 }
 
 export async function loadSignData(sign: string): Promise<SignData | null> {
@@ -72,6 +90,7 @@ export async function loadSignData(sign: string): Promise<SignData | null> {
 }
 
 async function fetchSignData(key: string, sign: string): Promise<SignData | null> {
+    if ((await inLibrary(key)) === false) return null;  // not in the library: no request
     try {
         const response = await fetch(`${BASE_PATH}/signs/${key}.json`);
         if (!response.ok) {

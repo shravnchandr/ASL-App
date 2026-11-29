@@ -423,9 +423,9 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
     return 'Ready';
   })();
   const instruction = (() => {
-    if (status.signing) return 'Lower your hands out of view for a second to finish the phrase.';
+    if (status.signing) return 'Lower your hands out of view for a second to finish.';
     if (!status.body) return 'Your face, shoulders and both hands need to be visible to the camera.';
-    return 'Raise your hands and sign a word or a short phrase, then lower them.';
+    return 'Raise your hands, make one sign or a few in a row, then lower them.';
   })();
 
   if (isLoading && !switchingModel) {
@@ -433,7 +433,7 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
       <div className="camera-page">
         <div className="camera-page__loading">
           <div className="camera-page__spinner" />
-          <p>Preparing phrase recognition...</p>
+          <p>Preparing sign recognition...</p>
           <div className="camera-page__loading-steps">
             {[
               { done: !landmarksLoading, text: 'Body, hand and face tracking' },
@@ -575,14 +575,14 @@ export default function PhraseMode({ onBack }: PhraseModeProps) {
           {status.signing && (
             <div className="camera-page__right-actions">
               <button className="camera-page__hint-btn" onClick={handleFinishNow}>
-                Finish phrase now
+                Finish now
               </button>
             </div>
           )}
 
           {latest && !status.signing && (
             <div className="phrase-mode__result" aria-live="polite">
-              <div className="camera-page__stats-label">Last phrase</div>
+              <div className="camera-page__stats-label">Last attempt</div>
               {latest.tooShort ? (
                 <p className="phrase-mode__empty">
                   Too short to read ({latest.frameCount} frames; the model needs at least {MIN_FRAMES}).

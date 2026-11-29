@@ -298,7 +298,10 @@ _SYSTEM_PROMPT = (
     "everyday picture and never name a handshape letter or number ('make a fist with your thumb along the "
     "side', not 'A handshape'; 'hold your hand flat, fingers together', not 'B handshape').\n"
     "   - hand_shape, location, movement, non_manual_markers: the detailed description (for signs under "
-    "VERIFIED SIGN DESCRIPTIONS below, copy those exactly).\n"
+    "VERIFIED SIGN DESCRIPTIONS below, copy those exactly). non_manual_markers include the SENTENCE's "
+    "facial grammar on every sign it spans, not only the sign it comes from: furrowed eyebrows on every "
+    "sign of a wh-question, raised eyebrows on every sign of a yes/no question or a conditional's IF "
+    "clause, a head shake on negated signs.\n"
     "3. note: explain the transformation from English: which words were dropped and why, how the order "
     "changed (time first, negation or wh-word at the end), the facial expressions for the sentence type, "
     "any directional or spatial grammar, and a tip for signing it naturally.\n"
@@ -414,7 +417,7 @@ def _run_translation(
             _close_client(client)
     if missing:
         raise ValueError(f"Translation left out {len(missing)} of {len(gloss.split())} glosses")
-    return gloss, _postprocess_signs(generated, pairs), usage, model, corrected
+    return gloss, _postprocess_signs(generated, pairs, english_input), usage, model, corrected
 
 
 def _gloss_key(word: str) -> str:
@@ -453,8 +456,36 @@ def _align_signs(signs: list, input_text: str) -> tuple[list[tuple[str, object]]
     return ordered, missing
 
 
+_WH_GLOSSES = frozenset({"WHO", "WHAT", "WHERE", "WHEN", "WHY", "WHICH", "HOW", "HOW-MANY", "HOW-MUCH", "WHAT-FOR"})
+_WH_MARKER = "Furrowed eyebrows, held through the whole question (wh-question)"
+_YES_NO_MARKER = "Raised eyebrows and head tilted slightly forward, held through the whole question (yes/no question)"
+_NEUTRAL_RE = re.compile(r"^\s*(none|neutral[^;.,]*|no specific[^;.,]*|n/?a)[\s.;,]*$", re.IGNORECASE)
+
+
+def _apply_question_markers(signs: list[DescriptionSchema], english_input: str, gloss: str) -> None:
+    """
+    In ASL a question's facial grammar spans the whole question: furrowed brows
+    for a wh-question, raised brows for a yes/no question. Signs are described one
+    at a time, so the model (and a verified sign's own entry) often leaves the
+    other signs "neutral" ("What is your name?" gave YOUR and NAME a neutral face).
+    For a single question ending in "?", every sign gets the marker unless its
+    description already has it. Several sentences are left to the model: the
+    glosses can't be split back into sentences reliably.
+    """
+    text = english_input.strip()
+    if not text.endswith("?") or len(re.findall(r"[.!?]+(?=\s|$)", text)) != 1:
+        return
+    wh = any(_gloss_key(g) in {_gloss_key(w) for w in _WH_GLOSSES} for g in gloss.split())
+    marker, keyword = (_WH_MARKER, "furrow") if wh else (_YES_NO_MARKER, "raise")
+    for sign in signs:
+        current = (sign.non_manual_markers or "").strip()
+        if keyword in current.lower():
+            continue
+        sign.non_manual_markers = marker if _NEUTRAL_RE.match(current) or not current else f"{marker}; {current}"
+
+
 def _postprocess_signs(
-    generated: GeneratedSentenceSchema, aligned: list[tuple[str, object]]
+    generated: GeneratedSentenceSchema, aligned: list[tuple[str, object]], english_input: str = "",
 ) -> SentenceDescriptionSchema:
     """
     Apply deterministic server-side corrections to the model output, deciding
@@ -502,6 +533,8 @@ def _postprocess_signs(
             sign.fingerspell_letters = []
         signs.append(sign)
 
+    if english_input:
+        _apply_question_markers(signs, english_input, " ".join(g for g, _ in aligned))
     return SentenceDescriptionSchema(signs=signs, note=generated.note)
 
 

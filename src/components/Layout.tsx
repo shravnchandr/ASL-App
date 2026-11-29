@@ -25,6 +25,22 @@ const NAV_ITEMS = [
     { to: '/dictionary', label: 'Dictionary', end: false },
 ] as const;
 
+/**
+ * Point the canonical link and og:url at the current page. index.html carries the
+ * live site's address (canonical "/"), and the server sends that same file for
+ * every route, so without this every page would claim to be a copy of the home
+ * page. The query string is dropped (/translate?q=… is /translate).
+ */
+function useCanonicalUrl(pathname: string): void {
+    React.useEffect(() => {
+        const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+        if (!canonical) return;
+        const url = new URL(pathname, canonical.href).href;
+        canonical.href = url;
+        document.querySelector('meta[property="og:url"]')?.setAttribute('content', url);
+    }, [pathname]);
+}
+
 /** The current streak, updated when a lesson in this tab (or another tab) adds XP */
 function useStreak(): number {
     return React.useSyncExternalStore(
@@ -54,6 +70,7 @@ export const Layout: React.FC = () => {
     // Asks the dictionary to focus its search box when it opens. Already there, it
     // replaces the entry, so repeated ⌘K doesn't make Back take several presses
     const { pathname } = useLocation();
+    useCanonicalUrl(pathname);
     const openSearch = React.useCallback(
         () => navigate('/dictionary', { state: { focusSearch: true }, replace: pathname === '/dictionary' }),
         [navigate, pathname],
