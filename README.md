@@ -152,7 +152,7 @@ Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), wh
 
 #### Deploy from GitHub on every merge (optional)
 
-`.github/workflows/deploy.yml` deploys each push to `main` once "Tests and Linting" has passed on it: it builds the image on GitHub's x86-64 runners, pushes it to Artifact Registry tagged with the commit, deploys it by digest with the same settings as `scripts/deploy-cloudrun.sh`, and checks `/health`. GitHub signs in through Workload Identity Federation, so no Google Cloud key is stored in GitHub. Until the variables below are set, the workflow skips itself. It can also be run by hand from the Actions tab.
+`.github/workflows/deploy.yml` deploys each push to `main` once "Tests and Linting" has passed on it: it builds the image on GitHub's x86-64 runners, pushes it to Artifact Registry tagged with the commit, deploys it by digest with the same settings as `scripts/deploy-cloudrun.sh`, and checks `/health`. GitHub signs in through Workload Identity Federation, so no Google Cloud key is stored in GitHub. Until the variables below are set, the workflow skips itself. It can also be run by hand from the Actions tab. The live app is set up this way: merging a pull request deploys it.
 
 One time, after steps 1–2 (`PROJECT_ID`, `PROJECT_NUMBER` as above; `REPO=shravnchandr/ASL-App`):
 
