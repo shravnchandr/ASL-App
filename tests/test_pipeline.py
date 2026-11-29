@@ -499,3 +499,40 @@ class TestSmallPipelineFixes:
         )
         assert pipeline._usage_counts(merged)["total"] == 242
         assert pipeline._usage_counts(merged)["prompt"] == 220
+
+
+class TestQuestionMarkers:
+    """A question's facial grammar spans every sign of it, not just one."""
+
+    def _nmm(self, fake_gemini, english, gloss, signs):
+        fake_gemini(_answer(gloss, signs))
+        _, result, *_ = pipeline._run_translation(english, api_key="k")
+        return [s.non_manual_markers for s in result.signs]
+
+    def test_wh_question_gets_furrowed_brows_on_every_sign(self, fake_gemini):
+        nmm = self._nmm(
+            fake_gemini, "What is your name?", "YOUR NAME WHAT",
+            [_sign("YOUR", non_manual_markers="Neutral facial expression."),
+             _sign("NAME", non_manual_markers="Neutral facial expression."),
+             _sign("WHAT", non_manual_markers="Furrowed eyebrows and a slight head tilt.")],
+        )
+        assert nmm[0] == nmm[1] == pipeline._WH_MARKER  # "neutral" replaced
+        assert nmm[2] == "Furrowed eyebrows and a slight head tilt."  # already right: kept
+
+    def test_yes_no_question_gets_raised_brows(self, fake_gemini):
+        nmm = self._nmm(fake_gemini, "Are you hungry?", "YOU HUNGRY", [_sign("YOU"), _sign("HUNGRY")])
+        assert all(m.startswith(pipeline._YES_NO_MARKER) for m in nmm)
+        assert nmm[0].endswith("; model nmm")  # the sign's own marker is kept after it
+
+    def test_verified_signs_keep_their_entry_and_get_the_question_marker(self, fake_gemini):
+        nmm = self._nmm(fake_gemini, "Where is the bathroom?", "BATHROOM WHERE", [_sign("BATHROOM"), _sign("WHERE")])
+        assert nmm[0].startswith(pipeline._WH_MARKER)
+        assert SIGN_KNOWLEDGE_BASE["bathroom"]["non_manual_markers"] in nmm[0]
+        assert nmm[1] == SIGN_KNOWLEDGE_BASE["where"]["non_manual_markers"]  # already furrowed
+
+    def test_statements_and_several_sentences_are_left_alone(self, fake_gemini):
+        statement = self._nmm(fake_gemini, "When I was young I lived here", "YOUNG WHEN I HERE LIVE",
+                              [_sign(w) for w in ["YOUNG", "WHEN", "I", "HERE", "LIVE"]])
+        assert not any(m.startswith((pipeline._WH_MARKER, pipeline._YES_NO_MARKER)) for m in statement)
+        assert self._nmm(fake_gemini, "Hello! How are you?", "HELLO YOU HOW",
+                         [_sign("HELLO"), _sign("YOU"), _sign("HOW")])[0] != pipeline._WH_MARKER

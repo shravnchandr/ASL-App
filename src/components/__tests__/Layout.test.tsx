@@ -107,3 +107,24 @@ describe('Layout', () => {
         expect(container.querySelector('.layout__streak-badge')?.textContent).toContain('1-day streak');
     });
 });
+
+describe('canonical link', () => {
+    it('follows the page, without the query string', async () => {
+        const head = document.head;
+        const canonical = Object.assign(document.createElement('link'), { rel: 'canonical', href: 'https://example.test/' });
+        const ogUrl = document.createElement('meta');
+        ogUrl.setAttribute('property', 'og:url');
+        ogUrl.setAttribute('content', 'https://example.test/');
+        head.append(canonical, ogUrl);
+        try {
+            await renderLayout();
+            const press = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }));
+            await act(async () => { press(); });  // goes to /dictionary
+            expect(canonical.href).toBe('https://example.test/dictionary');
+            expect(ogUrl.getAttribute('content')).toBe('https://example.test/dictionary');
+        } finally {
+            canonical.remove();
+            ogUrl.remove();
+        }
+    });
+});

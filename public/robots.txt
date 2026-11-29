@@ -1,2 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /admin
+Disallow: /api/
+
+Sitemap: https://asl-app-673053352013.us-central1.run.app/sitemap.xml

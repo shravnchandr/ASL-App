@@ -78,15 +78,20 @@ def contains_seq(seq):
     return lambda g, s: seq in " ".join(toks(g)), f"contains '{seq}'"
 
 
+def question_face(word):
+    """Every sign of the question carries its facial grammar (furrow / raise)."""
+    return (lambda g, s: all(word in x["non_manual_markers"].lower() for x in s)), f"every sign has '{word}' brows"
+
+
 def no_neg_before_verb():
     return lambda g, s: toks(g)[-1] in ("NOT", "NEVER", "NONE", "CAN'T", "CANNOT", "NOT-YET"), "negation at the end"
 
 
 CASES = [
-    ("What is your name?", [ends("WHAT")]),
-    ("Where do you live?", [ends("WHERE")]),
-    ("Why are you late?", [ends("WHY")]),
-    ("Are you hungry?", [has("YOU", "HUNGRY"), verified("HUNGRY")]),
+    ("What is your name?", [ends("WHAT"), question_face("furrow")]),
+    ("Where do you live?", [ends("WHERE"), question_face("furrow")]),
+    ("Why are you late?", [ends("WHY"), question_face("furrow")]),
+    ("Are you hungry?", [has("YOU", "HUNGRY"), verified("HUNGRY"), question_face("raise")]),
     ("I don't understand", [no_neg_before_verb()]),
     ("She never eats vegetables", [no_neg_before_verb()]),
     ("Tomorrow I will go to school", [starts("TOMORROW"), verified("TOMORROW", "SCHOOL")]),
@@ -102,7 +107,7 @@ CASES = [
     ("I live in New York City", [spelled("NEW-YORK-CITY", "NEWYORKCITY")]),
     ("I work at Google", [spelled("GOOGLE", "GOOGLE")]),
     ("Thank you", [verified("THANK-YOU")]),
-    ("Hello, how are you?", [verified("HELLO"), ends("HOW")]),
+    ("Hello, how are you?", [verified("HELLO"), ends("HOW"), question_face("furrow")]),
     ("I want water", [verified("WANT", "WATER")]),
     ("Where is the bathroom?", [verified("BATHROOM"), ends("WHERE")]),
     ("Good morning", [verified("GOOD", "MORNING")]),
