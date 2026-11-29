@@ -112,3 +112,49 @@ jobs:
             exit 1
           fi
           echo "Build successful!"
+
+  docker-image:
+    name: Docker Image (x86-64)
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-tests]
+
+    # The image Cloud Run runs, built on the same architecture. Catches a broken
+    # Dockerfile or a dependency with no prebuilt Linux wheel (PIP_ONLY_BINARY)
+    # before a deploy does, and starts it the way Cloud Run and `docker run` do
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t asl-app:ci .
+
+      - name: Run it like Cloud Run (production, PORT=8080)
+        run: |
+          docker run -d --name cloudrun -p 8080:8080 -e PORT=8080 -e ENVIRONMENT=production asl-app:ci
+          for _ in $(seq 1 30); do curl -sf localhost:8080/health && break; sleep 1; done
+          echo
+          curl -sf localhost:8080/health | grep -q '"environment":"production"'
+          # The app page, revalidated on every visit, behind the production CSP
+          headers=$(curl -sf -D - -o /dev/null localhost:8080/)
+          echo "$headers" | grep -qi '^cache-control: no-cache'
+          echo "$headers" | grep -qi '^content-security-policy:'
+          # The phrase model's credits are shown, not downloaded
+          curl -sf -D - -o /dev/null localhost:8080/models/sign-phrases/ATTRIBUTION.md | grep -qi '^content-type: text/plain'
+          # Runs as the unprivileged user
+          test "$(docker exec cloudrun id -un)" = appuser
+
+      - name: Run it bare (no settings at all)
+        run: |
+          docker run -d --name bare -p 8000:8000 asl-app:ci
+          for _ in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          echo
+          curl -sf localhost:8000/health
+
+      - name: Stop cleanly on SIGTERM
+        run: |
+          docker stop -t 10 cloudrun bare
+          test "$(docker inspect cloudrun --format '{{.State.ExitCode}}')" = 0
+
+      - name: Logs on failure
+        if: failure()
+        run: docker logs cloudrun 2>&1 | tail -50; docker logs bare 2>&1 | tail -50

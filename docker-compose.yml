@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # Backend service (FastAPI)
   backend:
@@ -56,7 +54,9 @@ services:
       # The container's own node_modules: the host's has macOS builds of esbuild
       # and rollup, which can't run on Linux
       - frontend-node-modules:/app/node_modules
-    command: sh -c "npm install && npm run dev -- --host"
+    # npm ci: install exactly what the lock file says and never rewrite it (npm
+    # install here would rewrite the mounted package-lock.json with this image's npm)
+    command: sh -c "npm ci && npm run dev -- --host"
     networks:
       - asl-network
     depends_on:
