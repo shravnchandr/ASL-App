@@ -24,9 +24,8 @@ async def submit_feedback(
 ):
     """Submit a thumbs-up/down rating for a translation."""
     try:
-        app_logger.info(
-            f"Feedback submission: {feedback_req.rating} for '{feedback_req.query[:50]}'"
-        )
+        # The phrase itself stays out of the logs, as in /translate
+        app_logger.info(f"Feedback submission: {feedback_req.rating} ({len(feedback_req.query)} chars)")
         await create_feedback(
             session=db,
             query=feedback_req.query,

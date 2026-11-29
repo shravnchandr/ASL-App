@@ -9,6 +9,7 @@ a live database: its rows use a made-up IP that no real visitor has.
 
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 import sys
 import uuid
 
@@ -61,6 +62,12 @@ async def main() -> None:
             await db.get_unique_users_count(s)
             await db.get_translations_count(s)
             await db.get_popular_searches(s)
+            # The admin routes pass naive-UTC cutoffs: check that path too (asyncpg
+            # rejects aware datetimes for TIMESTAMP WITHOUT TIME ZONE)
+            since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30)
+            await db.get_unique_users_count(s, start_date=since)
+            await db.get_translations_count(s, start_date=since, end_date=since + timedelta(days=31))
+            await db.get_popular_searches(s, start_date=since)
             await db.get_daily_active_users(s)
             await db.get_hourly_usage_pattern(s)
             print("analytics: write and every admin query ok")

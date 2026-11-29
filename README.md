@@ -131,8 +131,11 @@ It builds the Dockerfile with Cloud Build and runs at most one container (the pe
 - `https://<service-url>/health` responds.
 - The logs (`gcloud run services logs read asl-app --region us-central1`) do **not** show `Ignoring X-Forwarded-For from untrusted peer`. If they do, every visitor shares one rate limit and one daily quota: add the address it names to `TRUSTED_PROXY_NETWORKS` in the script.
 - Translate once on Wi-Fi and once on mobile data: `/api/rate-limit` should count each separately.
+- Open `/camera` in Letters and in Phrases mode with the browser console open: no Content Security Policy errors (production is the first place the CSP applies), and MediaPipe (jsdelivr, storage.googleapis.com) and the ONNX runtime (`/assets/ort-wasm-*.wasm`) load.
+- After one translation and one feedback submission, `/admin` shows the feedback list and all the analytics panels (the Neon queries with date filters).
+- Leave the app alone for more than 6 minutes, so Neon suspends, then load the page and translate: no errors, only a slower first request.
 
-Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), whose free storage is 0.5 GB: delete old images there now and then.
+Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), whose free storage is 0.5 GB. The deploy script sets a cleanup policy there that keeps the two newest images (the running one and one to roll back to) and deletes older ones.
 
 ---
 
@@ -146,13 +149,13 @@ Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), wh
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (248 frontend tests), pytest (158 backend tests) |
+| Testing | Vitest (248 frontend tests), pytest (166 backend tests) |
 
 ---
 
 ## Architecture
 
-The backend uses a two-agent Gemini pipeline: a **Grammar Agent** reorders English input into ASL gloss applying 11 documented rules, then a **Translation Agent** generates sign descriptions grounded by a verified knowledge base. Results are cached at two layers (Redis + in-memory LRU). The Grammar Agent's 1,300-token system prompt is uploaded to Gemini's context cache at startup, reducing per-request input token costs by ~73%.
+The backend uses a two-agent Gemini pipeline: a **Grammar Agent** reorders English input into ASL gloss applying 11 documented rules, then a **Translation Agent** generates sign descriptions grounded by a verified knowledge base. Results are cached at two layers (Redis + in-memory LRU). Gemini's explicit context cache for the Grammar Agent's prompt is optional and off by default (`ENABLE_GRAMMAR_CACHE`): it is billed per hour, which costs more than it saves on a scale-to-zero host with little traffic (see [docs/caching.md](docs/caching.md)).
 
 Full architecture, AI pipeline internals, and development guide: [CLAUDE.md](./CLAUDE.md)
 

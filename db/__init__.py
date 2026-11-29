@@ -7,7 +7,7 @@ Modules:
   crud/      — domain-split CRUD operations
 """
 
-from .engine import Base, engine, AsyncSessionLocal, init_db, get_db, hash_ip
+from .engine import Base, engine, AsyncSessionLocal, init_db, init_db_with_retry, get_db, hash_ip
 from .models import Feedback, Analytics, SharedKeyUsage
 from .crud import (
     create_feedback,
@@ -33,6 +33,7 @@ __all__ = [
     "engine",
     "AsyncSessionLocal",
     "init_db",
+    "init_db_with_retry",
     "get_db",
     "hash_ip",
     "Feedback",

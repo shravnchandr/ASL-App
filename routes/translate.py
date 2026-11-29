@@ -8,7 +8,7 @@ import time
 import anyio
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Depends
+from fastapi import APIRouter, HTTPException, Request, Depends
 from fastapi.responses import JSONResponse
 from deps import get_real_ip
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,7 @@ from db import (
     release_shared_key_quota,
 )
 from cache import generate_cache_key
+from middleware import pending_analytics
 from python_code.asl import SentenceDescriptionSchema
 from .models import TranslateRequest, TranslateResponse, SignResponse
 
@@ -132,6 +133,23 @@ async def _run_pipeline(asl_graph, text: str, api_key: str | None, dedupe: bool)
                 del _inflight[key]  # don't let a new identical request join a cancelled job
 
 
+# Analytics are written before the response, not after it: Cloud Run throttles the
+# CPU once a response is sent, so a write to Neon (tens of ms, seconds while it
+# wakes) could freeze half-done. A slow write never delays a translation beyond
+# this; it then finishes in the background (and shutdown waits for it).
+ANALYTICS_WAIT_S = 1.5
+
+
+async def _record_now(write, what: str) -> None:
+    task = asyncio.ensure_future(write())
+    pending_analytics.add(task)
+    task.add_done_callback(pending_analytics.discard)
+    try:
+        await asyncio.wait_for(asyncio.shield(task), ANALYTICS_WAIT_S)
+    except asyncio.TimeoutError:
+        app_logger.warning(f"{what} analytics still writing after {ANALYTICS_WAIT_S}s; finishing in the background")
+
+
 def _quota_headers(info: dict) -> dict:
     return {
         "X-RateLimit-Limit": str(info["limit"]),
@@ -145,7 +163,6 @@ def _quota_headers(info: dict) -> dict:
 async def translate_to_asl(
     request: Request,
     translate_req: TranslateRequest,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -182,7 +199,7 @@ async def translate_to_asl(
                 except Exception as e:
                     app_logger.error(f"Failed to log cache hit analytics: {e}")
 
-            background_tasks.add_task(_log_cache_hit)
+            await _record_now(_log_cache_hit, "Cache hit")
             app_logger.info("Returning cached translation")
             # Echo the caller's phrasing, not whichever variant populated the cache
             return TranslateResponse(**{**cached_result, "query": translate_req.text})
@@ -305,7 +322,7 @@ async def translate_to_asl(
             except Exception as e:
                 app_logger.error(f"Failed to log translation analytics: {e}")
 
-        background_tasks.add_task(_log_translation)
+        await _record_now(_log_translation, "Translation")
         app_logger.info(f"Translation successful: {len(signs)} signs returned")
 
         if rate_limit_info:

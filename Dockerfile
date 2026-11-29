@@ -29,11 +29,15 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    curl \
+# curl for the health check only. No compiler: every compiled package in
+# requirements.txt (asyncpg, pydantic-core, uvloop, httptools, greenlet, ...) has a
+# prebuilt Linux wheel for Python 3.11, and gcc would add ~150 MB to an image that
+# must fit Artifact Registry's 0.5 GB free storage
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
+
+# Fail the build rather than compile anything from source
+ENV PIP_ONLY_BINARY=:all:
 
 # Copy Python requirements
 COPY requirements.txt ./
