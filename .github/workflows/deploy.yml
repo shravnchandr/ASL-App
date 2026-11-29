@@ -1,0 +1,82 @@
+name: Deploy to Cloud Run
+
+# After "Tests and Linting" passes on a push to main (a merged PR): build the image
+# on GitHub's x86-64 runners (the same architecture as Cloud Run), push it to
+# Artifact Registry tagged with the commit, and deploy it by digest with the same
+# settings as scripts/deploy-cloudrun.sh. Also runnable by hand (Actions → Run).
+#
+# Does nothing until the one-time setup in README.md ("Deploy from GitHub") has set
+# the repository variables GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER and
+# GCP_DEPLOY_SERVICE_ACCOUNT. Signs in through Workload Identity Federation: no
+# Google Cloud key is stored in GitHub.
+
+on:
+  workflow_run:
+    workflows: ["Tests and Linting"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # for the Workload Identity Federation token
+
+# One deploy at a time; a newer one waits rather than cancelling a deploy in flight
+concurrency:
+  group: deploy-cloud-run
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Tests passed on a push (not a pull request), and Google Cloud is set up
+    if: >-
+      vars.GCP_PROJECT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      SERVICE: asl-app
+      REPOSITORY: asl-app
+      # The commit the tests ran on (workflow_run), or the one picked by hand
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        id: image
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE}:${COMMIT}"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          # Deploy by digest: the exact bytes that were built, even if the tag moves
+          echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: scripts/deploy-cloudrun.sh
+
+      - name: Check the new revision answers
+        run: |
+          URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.url)')
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "$URL/health"
+          echo
+          echo "Deployed ${COMMIT} to ${URL}" >> "$GITHUB_STEP_SUMMARY"

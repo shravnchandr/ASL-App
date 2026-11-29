@@ -137,6 +137,48 @@ It builds the Dockerfile with Cloud Build and runs at most one container (the pe
 
 Each deploy stores an image in Artifact Registry (`cloud-run-source-deploy`), whose free storage is 0.5 GB. The deploy script sets a cleanup policy there that keeps the two newest images (the running one and one to roll back to) and deletes older ones.
 
+#### Deploy from GitHub on every merge (optional)
+
+`.github/workflows/deploy.yml` deploys each push to `main` once "Tests and Linting" has passed on it: it builds the image on GitHub's x86-64 runners, pushes it to Artifact Registry tagged with the commit, deploys it by digest with the same settings as `scripts/deploy-cloudrun.sh`, and checks `/health`. GitHub signs in through Workload Identity Federation, so no Google Cloud key is stored in GitHub. Until the variables below are set, the workflow skips itself. It can also be run by hand from the Actions tab.
+
+One time, after steps 1–2 (`PROJECT_ID`, `PROJECT_NUMBER` as above; `REPO=shravnchandr/ASL-App`):
+
+```bash
+REGION=us-central1
+gcloud services enable iamcredentials.googleapis.com sts.googleapis.com
+
+# The repository the workflow pushes to, kept to two images
+gcloud artifacts repositories create asl-app --repository-format=docker --location=$REGION
+PROJECT_ID=$PROJECT_ID REGION=$REGION scripts/set-registry-cleanup.sh asl-app
+
+# A service account that may deploy, push images, and run the service as its runtime account
+gcloud iam service-accounts create github-deploy --display-name="GitHub Actions deploy"
+SA=github-deploy@$PROJECT_ID.iam.gserviceaccount.com
+gcloud projects add-iam-policy-binding $PROJECT_ID --member="serviceAccount:$SA" --role=roles/run.admin
+gcloud artifacts repositories add-iam-policy-binding asl-app --location=$REGION \
+  --member="serviceAccount:$SA" --role=roles/artifactregistry.writer
+gcloud iam service-accounts add-iam-policy-binding ${PROJECT_NUMBER}-compute@developer.gserviceaccount.com \
+  --member="serviceAccount:$SA" --role=roles/iam.serviceAccountUser
+
+# Trust GitHub's tokens for this repository's main branch only
+gcloud iam workload-identity-pools create github --location=global --display-name="GitHub"
+gcloud iam workload-identity-pools providers create-oidc asl-app --location=global \
+  --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository=='$REPO' && assertion.ref=='refs/heads/main'"
+gcloud iam service-accounts add-iam-policy-binding $SA --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/$REPO"
+
+# Tell the workflow (repository variables, not secrets: none of these is a credential)
+gh variable set GCP_PROJECT_ID --body "$PROJECT_ID"
+gh variable set GCP_REGION --body "$REGION"
+gh variable set GCP_DEPLOY_SERVICE_ACCOUNT --body "$SA"
+gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER \
+  --body "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/asl-app"
+```
+
+The job runs in a GitHub environment called `production` (created on the first run). To approve each deploy by hand, add a required reviewer to it under Settings → Environments. Cost: GitHub Actions is free for public repositories; Cloud Run and Artifact Registry use is the same as deploying by hand.
+
 ---
 
 ## Tech Stack
