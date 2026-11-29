@@ -145,3 +145,16 @@ class TestCacheHeaders:
         missing = client.get("/assets/index-old.js")
         assert missing.status_code == 404
         assert "immutable" not in missing.headers.get("cache-control", "")
+
+    def test_markdown_is_shown_as_text_not_downloaded(self, tmp_path):
+        import app  # noqa: F401  (registers the type)
+        import mimetypes
+        from fastapi import FastAPI
+        from fastapi.responses import FileResponse
+        from fastapi.testclient import TestClient
+
+        assert mimetypes.guess_type("ATTRIBUTION.md")[0] == "text/plain"
+        (tmp_path / "ATTRIBUTION.md").write_text("# Credits")
+        web = FastAPI()
+        web.get("/a")(lambda: FileResponse(tmp_path / "ATTRIBUTION.md"))
+        assert TestClient(web).get("/a").headers["content-type"] == "text/plain; charset=utf-8"

@@ -60,18 +60,21 @@ COPY python_code ./python_code
 # Copy built frontend from previous stage
 COPY --from=frontend-builder /app/frontend/dist ./dist
 
-# Logs, and the SQLite directory docker-compose mounts a volume on (owned by
-# appuser below, which a new volume copies)
-RUN mkdir -p logs data
-
-# Create non-root user
-RUN useradd -m -u 1000 appuser && \
-    chown -R appuser:appuser /app
+# Non-root user. The code stays root-owned and read-only to it; only logs/ and
+# the SQLite directory docker-compose mounts a volume on (a new volume copies
+# its owner) are writable. A `chown -R /app` here would copy every file into a
+# new layer, ~85 MB of duplicated frontend
+RUN useradd -m -u 1000 appuser \
+    && mkdir -p logs data \
+    && chown appuser:appuser logs data
 
 USER appuser
 
 # Listens on $PORT (Cloud Run sets it, usually 8080), else 8000
 ENV PORT=8000
+# SQLite in the one directory appuser can write (the code in /app is read-only to
+# it), so a bare `docker run` works. Cloud Run (Neon) and docker-compose set their own
+ENV DATABASE_URL=sqlite+aiosqlite:////app/data/asl_feedback.db
 EXPOSE 8000
 
 # Health check (using curl instead of requests library); Cloud Run ignores it
