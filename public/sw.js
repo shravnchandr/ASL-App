@@ -79,6 +79,18 @@ async function trimAssets(cacheName, maxEntries) {
   await Promise.all(keys.slice(0, Math.max(0, keys.length - maxEntries)).map((k) => cache.delete(k)));
 }
 
+// The sign list: from the network when online, the cached copy offline. It decides
+// which animations the page requests at all, so a stale copy would hide signs added
+// by a deploy (and it is small, unlike the sign files)
+function networkFirst(event, cacheName) {
+  return caches.open(cacheName).then((cache) =>
+    fetch(event.request).then((response) => {
+      if (isCacheableData(response)) event.waitUntil(cache.put(event.request, response.clone()));
+      return response;
+    }).catch(() => cache.match(event.request).then((cached) => cached || Response.error()))
+  );
+}
+
 // Serve from cache immediately (fast, works offline) and refresh in the
 // background, so updated sign data / retrained models reach users on the next load.
 function staleWhileRevalidate(event, cacheName) {
@@ -318,6 +330,10 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Sign data JSON and ML model files
+  if (url.pathname === '/sign-data/metadata.json') {
+    event.respondWith(networkFirst(event, SIGN_DATA_CACHE));
+    return;
+  }
   if (url.pathname.startsWith('/sign-data/')) {
     event.respondWith(staleWhileRevalidate(event, SIGN_DATA_CACHE));
     return;

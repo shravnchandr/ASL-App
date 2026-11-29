@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page not found · ASL Guide</title>
+  <!-- Served with a 404 status for paths that are not a page of the app (app.py).
+       Self-contained: no app bundle, so it loads even when the app's scripts can't.
+       Colours are the Calm tokens from src/styles/tokens.css and themes.css -->
+  <meta name="robots" content="noindex" />
+  <meta name="theme-color" content="#3d7c8f" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    // The theme saved by the app (same keys and names as index.html's script)
+    (function () {
+      try {
+        var pref = localStorage.getItem('asl_theme') || 'auto';
+        if (pref !== 'light' && pref !== 'dark' && pref !== 'high-contrast') {
+          pref = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.setAttribute('data-theme', pref);
+      } catch (e) { /* storage blocked: the colour scheme below decides */ }
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #f3f0e9; --card: #f7f5ee; --ink: #1a232f; --muted: #5b6677;
+      --line: #e4dfd0; --accent: #3d7c8f; --on-accent: #ffffff;
+      color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]):not([data-theme="high-contrast"]) {
+        --bg: #0f1419; --card: #1a2330; --ink: #e4dfd0; --muted: #a4abb8;
+        --line: #2a3345; --accent: #6aafc0; --on-accent: #081820;
+        color-scheme: dark;
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0f1419; --card: #1a2330; --ink: #e4dfd0; --muted: #a4abb8;
+      --line: #2a3345; --accent: #6aafc0; --on-accent: #081820;
+      color-scheme: dark;
+    }
+    :root[data-theme="high-contrast"] {
+      --bg: #000000; --card: #0d0d0d; --ink: #ffffff; --muted: #ffffff;
+      --line: #ffffff; --accent: hsl(205, 100%, 50%); --on-accent: #000000;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font: 400 16px/1.55 "Inter Tight", system-ui, -apple-system, "Segoe UI", sans-serif;
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      padding: 24px 16px;
+    }
+    main {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 32px 28px;
+      text-align: center;
+    }
+    .hand { font-size: 44px; line-height: 1; margin: 0 0 12px; }
+    .code {
+      margin: 0 0 4px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    h1 { margin: 0 0 10px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; text-wrap: balance; }
+    p.lead { margin: 0 0 24px; color: var(--muted); text-wrap: pretty; }
+    .primary {
+      display: inline-block;
+      background: var(--accent);
+      color: var(--on-accent);
+      text-decoration: none;
+      font-weight: 600;
+      padding: 12px 22px;
+      border-radius: 999px;
+    }
+    nav { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+    nav p { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+    nav ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+    nav a {
+      display: inline-block;
+      color: var(--ink);
+      text-decoration: none;
+      font-weight: 500;
+      font-size: 15px;
+      padding: 8px 14px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+    }
+    a:hover { text-decoration: underline; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="hand" aria-hidden="true">🤟</p>
+    <p class="code">Error 404</p>
+    <h1>This page doesn't exist</h1>
+    <p class="lead">The link may be old or mistyped. Everything in ASL Guide is reachable from the home page.</p>
+    <a class="primary" href="/">Go to the home page</a>
+    <nav aria-label="Main pages">
+      <p>Or go straight to</p>
+      <ul>
+        <li><a href="/translate">Translate</a></li>
+        <li><a href="/dictionary">Dictionary</a></li>
+        <li><a href="/learn">Learn</a></li>
+        <li><a href="/camera">Camera</a></li>
+      </ul>
+    </nav>
+  </main>
+</body>
+</html>

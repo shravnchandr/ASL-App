@@ -152,7 +152,9 @@ export const SignCard: React.FC<SignCardProps> = ({ sign, index, totalCount, isA
                     {sign.kb_verified
                         ? <span
                             className="sign-card__badge sign-card__badge--verified"
-                            title="Hand shape, location, movement and facial expression come from the verified sign reference. The short description is AI-written."
+                            title={sign.face_from_sentence
+                                ? "Hand shape, location and movement come from the verified sign reference. The facial expression is set for the whole question, and the short description is AI-written."
+                                : "Hand shape, location, movement and facial expression come from the verified sign reference. The short description is AI-written."}
                         >verified</span>
                         : !sign.is_fingerspelled && <span className="sign-card__badge sign-card__badge--ai">AI generated</span>
                     }

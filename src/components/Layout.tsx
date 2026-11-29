@@ -35,7 +35,9 @@ function useCanonicalUrl(pathname: string): void {
     React.useEffect(() => {
         const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
         if (!canonical) return;
-        const url = new URL(pathname, canonical.href).href;
+        // /signs is an alias of /dictionary: one address, as the server sends (app.py SPA_ROUTES)
+        const page = pathname.replace(/\/+$/, '') === '/signs' ? '/dictionary' : pathname;
+        const url = new URL(page, canonical.href).href;
         canonical.href = url;
         document.querySelector('meta[property="og:url"]')?.setAttribute('content', url);
     }, [pathname]);

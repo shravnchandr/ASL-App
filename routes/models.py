@@ -26,6 +26,7 @@ class SignResponse(BaseModel):
     is_fingerspelled: bool = False
     fingerspell_letters: List[str] = []
     kb_verified: bool = False
+    face_from_sentence: bool = False
 
 
 class TranslateResponse(BaseModel):

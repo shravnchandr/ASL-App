@@ -103,3 +103,30 @@ describe('service worker navigations', () => {
         expect(await sw.navigate('/camera')).toBe(SHELL[0]);
     });
 });
+
+describe('service worker sign list', () => {
+    const JSON_TYPE = 'application/json';
+
+    it('answers with the deployed list, not a stale cached one', async () => {
+        const sw = loadWorker();
+        sw.setServer({ '/sign-data/metadata.json': ['{"signs":{"hello":{}}}', JSON_TYPE] });
+        await sw.request('/sign-data/metadata.json');
+        sw.setServer({ '/sign-data/metadata.json': ['{"signs":{"hello":{},"new_sign":{}}}', JSON_TYPE] });
+        expect(await sw.request('/sign-data/metadata.json')).toContain('new_sign');
+    });
+
+    it('falls back to the cached list offline', async () => {
+        const sw = loadWorker();
+        sw.setServer({ '/sign-data/metadata.json': ['{"signs":{"hello":{}}}', JSON_TYPE] });
+        await sw.request('/sign-data/metadata.json');
+        sw.setServer({});
+        expect(await sw.request('/sign-data/metadata.json')).toContain('hello');
+    });
+
+    it('fails offline when nothing is cached, rather than answering nothing', async () => {
+        const sw = loadWorker();
+        sw.setServer({});
+        await sw.request('/sign-data/metadata.json');
+        expect(sw.last()?.type).toBe('error');
+    });
+});
