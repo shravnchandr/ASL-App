@@ -117,7 +117,20 @@ PROJECT_NUMBER=$(gcloud projects describe PROJECT_ID --format='value(projectNumb
 gcloud projects add-iam-policy-binding PROJECT_ID \
   --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
   --role=roles/secretmanager.secretAccessor
+
+# A separate account for Cloud Build (source deploys), so the account the app runs as
+# keeps only secret access. In newer organizations the default account gets no roles
+# automatically, and without this the build fails with "storage.objects.get access"
+gcloud iam service-accounts create cloud-build --display-name="Cloud Build for source deploys"
+BUILD_SA=cloud-build@PROJECT_ID.iam.gserviceaccount.com
+gcloud artifacts repositories create cloud-run-source-deploy --repository-format=docker --location=us-central1
+gcloud artifacts repositories add-iam-policy-binding cloud-run-source-deploy --location=us-central1 \
+  --member="serviceAccount:$BUILD_SA" --role=roles/artifactregistry.writer
+gcloud projects add-iam-policy-binding PROJECT_ID --member="serviceAccount:$BUILD_SA" --role=roles/storage.objectViewer
+gcloud projects add-iam-policy-binding PROJECT_ID --member="serviceAccount:$BUILD_SA" --role=roles/logging.logWriter
 ```
+
+The source upload goes to a `run-sources-PROJECT_ID-us-central1` bucket that the first deploy creates; read access can be narrowed to that bucket afterwards (`gcloud storage buckets add-iam-policy-binding`). The script builds as `cloud-build@PROJECT_ID.iam.gserviceaccount.com` (`BUILD_SERVICE_ACCOUNT` to change it).
 
 **3. Deploy** (also for every later update):
 
@@ -193,7 +206,7 @@ The job runs in a GitHub environment called `production` (created on the first r
 | Database | SQLAlchemy async, SQLite (dev) / PostgreSQL (prod) |
 | Caching | Redis (optional) + in-memory LRU fallback |
 | Deployment | Docker, PWA (Service Worker + Web Manifest) |
-| Testing | Vitest (248 frontend tests), pytest (173 backend tests) |
+| Testing | Vitest (248 frontend tests), pytest (174 backend tests) |
 
 ---
 

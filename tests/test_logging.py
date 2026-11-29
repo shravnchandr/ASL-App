@@ -59,3 +59,32 @@ def test_no_log_files_unless_asked(tmp_path, monkeypatch):
         monkeypatch.undo()
         logger_module.setup_logging()
     assert not (tmp_path / "logs").exists()
+
+
+def test_json_logs_use_cloud_loggings_structured_format(tmp_path, monkeypatch, capsys):
+    """Cloud Logging reads the level from a top-level "severity" field."""
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        logger_module,
+        "settings",
+        SimpleNamespace(environment="production", log_format="json", log_level="INFO", log_to_file=False),
+    )
+    try:
+        logger_module.setup_logging()
+        logger_module.logger.warning("Ignoring X-Forwarded-For from untrusted peer 1.2.3.4")
+        _log_exception_with_secret()
+        logger_module.logger.complete()
+        lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    finally:
+        monkeypatch.undo()
+        logger_module.setup_logging()
+
+    warning = next(e for e in lines if "untrusted peer" in e["message"])
+    assert warning["severity"] == "WARNING"
+    error = next(e for e in lines if "Synthetic failure" in e["message"])
+    assert error["severity"] == "ERROR"
+    assert "ValueError: boom 1" in error["message"] and "Traceback" in error["message"]
+    assert SECRET not in error["message"]
+    assert error["logging.googleapis.com/sourceLocation"]["function"] == "_log_exception_with_secret"

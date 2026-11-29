@@ -17,6 +17,9 @@ set -euo pipefail
 : "${PROJECT_ID:?Set PROJECT_ID to your Google Cloud project id}"
 REGION="${REGION:-us-central1}"
 SERVICE="${SERVICE:-asl-app}"
+# Source deploys build as this account (README: "Google Cloud, one time"), not the
+# default compute account the app runs as, which only needs to read the secrets
+BUILD_SERVICE_ACCOUNT="${BUILD_SERVICE_ACCOUNT:-cloud-build@${PROJECT_ID}.iam.gserviceaccount.com}"
 
 # 169.254.0.0/16 (and fe80::/10, its IPv6 counterpart) is where Cloud Run's front
 # end connects from; X-Forwarded-For is only believed from there (and the usual
@@ -31,7 +34,7 @@ ENV_VARS+="@LOG_FORMAT=json"
 if [[ -n "${IMAGE:-}" ]]; then
   FROM=(--image "$IMAGE")
 else
-  FROM=(--source .)
+  FROM=(--source . --build-service-account "projects/${PROJECT_ID}/serviceAccounts/${BUILD_SERVICE_ACCOUNT}")
 fi
 
 gcloud run deploy "$SERVICE" \
