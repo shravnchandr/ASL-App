@@ -6,3 +6,11 @@
 #!include:.gitignore
 # Golden test fixtures (~25 MB): only the test suite reads them, not the build
 src/test/fixtures/
+# Not used by the image build (the Dockerfile copies named files and folders), so
+# not worth uploading on every deploy: docs and screenshots, backend tests, model
+# exports and local reports kept beside the repo
+docs/
+tests/
+exports/
+/*.png
+/audit_report.md

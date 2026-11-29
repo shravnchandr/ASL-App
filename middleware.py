@@ -17,7 +17,7 @@ settings = get_settings()
 
 # Strong refs to in-flight analytics writes — the event loop only keeps weak refs,
 # so an unreferenced task can be garbage-collected before it runs.
-_background_tasks: set[asyncio.Task] = set()
+pending_analytics: set[asyncio.Task] = set()
 
 
 async def add_security_headers(request: Request, call_next):
@@ -77,7 +77,7 @@ async def analytics_tracking_middleware(request: Request, call_next):
 
     if not _is_page_view(request, response.status_code):
         return response
-    if len(_background_tasks) >= _MAX_PENDING_ANALYTICS:
+    if len(pending_analytics) >= _MAX_PENDING_ANALYTICS:
         app_logger.debug("Analytics backlog full; dropping page view")
         return response
 
@@ -97,7 +97,10 @@ async def analytics_tracking_middleware(request: Request, call_next):
         except Exception as e:
             app_logger.error(f"Failed to log analytics: {e}")
 
+    # Best effort, on purpose: this runs on the first HTML load, and waiting for a
+    # waking Neon here would hold the page for seconds. On Cloud Run the write may
+    # pause after the response (CPU is throttled) and finish on the next request
     task = asyncio.create_task(_log())
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    pending_analytics.add(task)
+    task.add_done_callback(pending_analytics.discard)
     return response

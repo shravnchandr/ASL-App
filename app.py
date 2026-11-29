@@ -16,10 +16,10 @@ from slowapi.errors import RateLimitExceeded
 from config import get_settings
 from logger import app_logger
 from deps import limiter
-from db import init_db, engine, retention_loop
+from db import init_db_with_retry, engine, retention_loop
 from cache import init_redis, close_redis
 from middleware import add_security_headers, analytics_tracking_middleware
-from middleware import _background_tasks as _pending_analytics
+from middleware import pending_analytics as _pending_analytics
 from routes import translate_router, feedback_router, admin_router
 
 # One import path for the pipeline package: routes/translate.py also imports
@@ -33,7 +33,8 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     """Startup: init database, Redis cache, and the ASL pipeline. Shutdown: close them."""
     app_logger.info(f"Starting {settings.app_name} in {settings.environment} mode")
-    await init_db()
+    # Retried: a container started by a request may find Neon still waking up
+    await init_db_with_retry()
     retention_task = asyncio.create_task(retention_loop(settings.analytics_retention_days))
     await init_redis()
     # Anonymous requests use the shared key when configured (see routes/translate.py),
@@ -111,6 +112,31 @@ app.include_router(admin_router, prefix=settings.api_prefix)
 _NO_SPA_FALLBACK = frozenset({"sign-data", "models", "api", "assets"})
 
 
+# The app page and the service worker must be re-checked on every visit: a stale
+# index.html points at hashed chunks a new deploy removed. Without a header,
+# browsers may cache them heuristically (they have Last-Modified)
+NO_CACHE = {"Cache-Control": "no-cache"}
+_ALWAYS_REVALIDATE = frozenset({"index.html", "sw.js"})
+
+
+def spa_cache_headers(file_path: Path, static_root: Path) -> dict:
+    """Cache-Control for a file served by the SPA routes (not /assets)."""
+    rel = file_path.resolve().relative_to(static_root.resolve())
+    return NO_CACHE if len(rel.parts) == 1 and rel.name in _ALWAYS_REVALIDATE else {}
+
+
+class ImmutableStaticFiles(StaticFiles):
+    """Vite's /assets files have content hashes in their names, so a URL never
+    changes content: cache for a year without revalidating (the ONNX runtime
+    .wasm alone is ~15 MB)."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 def resolve_spa_path(static_root: Path, full_path: str) -> Optional[Path]:
     """Map a request path to a file to serve from static_root.
 
@@ -136,13 +162,13 @@ if settings.environment == "production":
     if os.path.exists(static_path):
         app.mount(
             "/assets",
-            StaticFiles(directory=os.path.join(static_path, "assets")),
+            ImmutableStaticFiles(directory=os.path.join(static_path, "assets")),
             name="assets",
         )
 
         @app.get("/")
         async def serve_frontend():
-            return FileResponse(os.path.join(static_path, "index.html"))
+            return FileResponse(os.path.join(static_path, "index.html"), headers=NO_CACHE)
 
         _api_prefix = settings.api_prefix.strip("/") + "/"
         _static_root = Path(static_path)
@@ -154,7 +180,7 @@ if settings.environment == "production":
             file_path = resolve_spa_path(_static_root, full_path)
             if file_path is None:
                 raise HTTPException(status_code=404, detail="Not found")
-            return FileResponse(file_path)
+            return FileResponse(file_path, headers=spa_cache_headers(file_path, _static_root))
 
 
 @app.exception_handler(Exception)
