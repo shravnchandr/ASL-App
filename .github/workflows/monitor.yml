@@ -1,0 +1,90 @@
+name: Monitor the live app
+# Every 30 minutes: the live app answers, and Cloud Run logged no errors since the
+# previous check. A failed run is the alert: GitHub emails it to whoever last
+# changed this schedule (Settings → Notifications → Actions: "Only notify for
+# failed workflows"). Free on a public repository, unlike Cloud Monitoring's
+# alerting policies (billed per condition since 2026).
+#
+# "Errors" are log entries at ERROR or above for the asl-app service: unhandled
+# exceptions, failed translations, and every 5xx answer (Cloud Run logs those
+# requests at ERROR), so "busy" 503s when Gemini's quota runs out are caught too.
+#
+# Signs in as github-monitor@, which can only read logs (roles/logging.viewer),
+# through the same Workload Identity provider as deploys (main only). Skips itself
+# until the repository variable GCP_MONITOR_SERVICE_ACCOUNT is set.
+#
+# GitHub turns off scheduled workflows in a public repository after 60 days
+# without activity; re-enable it in the Actions tab if that happens.
+on:
+  schedule:
+    - cron: "7,37 * * * *" # off the hour: on-the-hour schedules are the most delayed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # to find when the previous check ran
+  id-token: write # for the Workload Identity Federation token
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: vars.GCP_MONITOR_SERVICE_ACCOUNT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP_URL: ${{ vars.APP_URL || 'https://asl-app-673053352013.us-central1.run.app' }}
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+    steps:
+      - name: The app answers
+        run: |
+          # A cold start (scale to zero) can take a few seconds: retry before calling it down
+          curl --fail --silent --show-error --max-time 30 --retry 3 --retry-delay 15 --retry-all-errors \
+            "$APP_URL/health"
+          echo
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "$APP_URL/")
+          if [ "$code" != 200 ]; then
+            echo "::error::The home page answered $code"
+            exit 1
+          fi
+
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_MONITOR_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: No errors since the previous check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # From when the previous check started, so a late or skipped run leaves no
+          # gap and an error is reported once. At most 6 hours back (first run, or
+          # the schedule was off)
+          since=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/monitor.yml/runs?status=completed&per_page=1" \
+            --jq '.workflow_runs[0].run_started_at // empty' || true)
+          floor=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          if [ -z "$since" ] || [[ "$since" < "$floor" ]]; then since=$floor; fi
+          echo "Looking for errors since $since"
+          filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"asl-app\" AND severity>=ERROR AND timestamp>=\"${since}\""
+          errors=$(gcloud logging read "$filter" --project "$PROJECT_ID" --limit 20 --order asc \
+            --format='value(timestamp,httpRequest.status,httpRequest.requestMethod,httpRequest.requestUrl,jsonPayload.message,textPayload)')
+          if [ -n "$errors" ]; then
+            count=$(printf '%s\n' "$errors" | wc -l)
+            echo "::error::${count} error log entries since ${since} (up to 20 shown)"
+            printf '%s\n' "$errors" | cut -c1-400
+            {
+              echo "### ${count} error log entries since ${since}"
+              echo '```'
+              printf '%s\n' "$errors" | cut -c1-400
+              echo '```'
+              echo "[Open in Logs Explorer](https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_revision%22%20severity%3E%3DERROR?project=${PROJECT_ID})"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "No errors since $since" | tee -a "$GITHUB_STEP_SUMMARY"
