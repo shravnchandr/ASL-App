@@ -196,6 +196,26 @@ The job runs in a GitHub environment called `production` (created on the first r
 
 ---
 
+#### Monitoring (free)
+
+`.github/workflows/monitor.yml` runs every 30 minutes. It checks that the live app answers (`/health` and the home page), then reads Cloud Run's logs for errors since the previous check: unhandled exceptions, failed translations, and every 5xx answer, including "busy" 503s when Gemini's quota runs out. **A failed run is the alert:** GitHub emails it to whoever last changed the schedule. Make sure Settings → Notifications → Actions has email on, for failed workflows only. The run's summary lists the entries, with a link to Logs Explorer.
+
+It's free because Cloud Monitoring's alert emails are billed per alert condition, while GitHub Actions is free on a public repository. Alerts can arrive up to about 30 minutes late (more when GitHub's scheduler is busy).
+
+One-time setup, already done for the live app: a service account that can only read logs, which signs in through the same Workload Identity provider as deploys:
+
+```bash
+gcloud iam service-accounts create github-monitor --project "$PROJECT_ID"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:github-monitor@${PROJECT_ID}.iam.gserviceaccount.com" --role=roles/logging.viewer
+gcloud iam service-accounts add-iam-policy-binding "github-monitor@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository/OWNER/REPO"
+gh variable set GCP_MONITOR_SERVICE_ACCOUNT --body "github-monitor@${PROJECT_ID}.iam.gserviceaccount.com"
+```
+
+`APP_URL` (optional) overrides the address it checks. GitHub turns off scheduled workflows after 60 days without repository activity; re-enable it in the Actions tab if that happens.
+
 ## Tech Stack
 
 | Layer | Technologies |
